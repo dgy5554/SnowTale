@@ -13,34 +13,40 @@ import SpriteKit
     let x: CGFloat
     let peer: String
     let isSource: Bool
+    let isSlide: Bool          // 冰滑梯（只往下）
+    let track: SlideTrack?     // 滑道，仅下屏有
     var age: CGFloat = 0
     var ended: Bool
 
-    init(node: SKNode, x: CGFloat, peer: String, isSource: Bool) {
+    init(node: SKNode, x: CGFloat, peer: String, isSource: Bool, isSlide: Bool = false, track: SlideTrack? = nil) {
         self.node = node; self.x = x; self.peer = peer; self.isSource = isSource
+        self.isSlide = isSlide; self.track = track
         ended = isSource
     }
 }
 
 struct CrossClimb {
-    enum Phase { case walk, climb }
+    enum Phase { case walk, climb, glide }
     var phase: Phase
     let x: CGFloat
     let up: Bool
     let arriving: Bool
     let peer: String
     var handed = false
+    var s: CGFloat = 0      // 滑梯：已滑过的弧长
+    var v: CGFloat = 0      // 滑梯：当前速度
 }
 
 struct CrossLadderAsk {
     let x: CGFloat
     let up: Bool
+    let slide: Bool
     let peer: String
     let count: Int
     let deadline: CGFloat
 }
 
-@MainActor private enum LadderArt {
+@MainActor enum LadderArt {
     static let tileH: CGFloat = 56
     static let tileW: CGFloat = 34
     static let halfW: CGFloat = 8.5
@@ -97,7 +103,7 @@ struct CrossLadderAsk {
         ctx.fillEllipse(in: CGRect(x: 10, y: 5, width: 6, height: 6))
     }
 
-    private static func texture(_ size: CGSize, _ draw: @escaping (CGContext) -> Void) -> SKTexture {
+    static func texture(_ size: CGSize, _ draw: @escaping (CGContext) -> Void) -> SKTexture {
         let k: CGFloat = 2
         guard let ctx = CGContext(data: nil, width: Int(size.width * k), height: Int(size.height * k),
                                   bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -143,28 +149,32 @@ extension SnowScene {
     // MARK: 出发方
 
     /// 手动叫梯子：此刻没人站在地面上时，会在几秒内持续重试
-    func callLadder(up: Bool) {
-        manualLadder = (up, t + 8)
+    func callLadder(up: Bool, slide: Bool = false) {
+        manualLadder = (up, slide && !up, t + 8)
     }
 
     @discardableResult
-    private func askForLadder(up: Bool, count: Int) -> Bool {
+    private func askForLadder(up: Bool, count: Int, slide: Bool) -> Bool {
         guard crossLadder == nil, ladderAsk == nil, canUseLadder, let peer = ladderPeer(up: up) else { return false }
         let slots = ladderSlots(with: peer)
         guard let lead = buddies.filter({ readyToClimb($0) }).min(by: {
             min(abs($0.x - slots.left), abs($0.x - slots.right)) < min(abs($1.x - slots.left), abs($1.x - slots.right))
         }) else { return false }
         let x = abs(lead.x - slots.left) <= abs(lead.x - slots.right) ? slots.left : slots.right
-        ladderAsk = CrossLadderAsk(x: x, up: up, peer: peer.localizedName, count: count, deadline: t + 1.5)
+        ladderAsk = CrossLadderAsk(x: x, up: up, slide: slide, peer: peer.localizedName, count: count, deadline: t + 1.5)
         SnowIPC.postPortal([
             "type": "ladderAsk", "targetScreen": peer.localizedName, "from": hostScreen.localizedName,
-            "x": Double(x + hostScreen.frame.minX - peer.frame.minX), "up": up
+            "x": Double(x + hostScreen.frame.minX - peer.frame.minX), "up": up, "slide": slide
         ])
         return true
     }
 
     private func startLadder(_ ask: CrossLadderAsk) {
-        placeLadder(x: ask.x, isLower: ask.up, peer: ask.peer, isSource: true)
+        if ask.slide {
+            placeSlide(x: ask.x, isLower: false, peer: ask.peer, isSource: true)
+        } else {
+            placeLadder(x: ask.x, isLower: ask.up, peer: ask.peer, isSource: true)
+        }
         // Dock 把地面分成左右两段，只叫梯子同侧的，免得穿过 Dock
         let climbers = buddies.filter { readyToClimb($0) && (dockRect == nil || ($0.x < size.width / 2) == (ask.x < size.width / 2)) }
             .sorted { abs($0.x - ask.x) < abs($1.x - ask.x) }
@@ -225,6 +235,17 @@ extension SnowScene {
         putAwayLadder()
     }
 
+    func landFromCrossing(_ b: SnowBuddy) {
+        leaveLadder(b)
+        b.y = ground?.topY ?? 0
+        b.prefersDock = false; b.windowPile = nil
+        b.groundSide = b.x < size.width / 2 ? -1 : 1
+        b.dir = -b.groundSide
+        b.action = .stroll; b.timer = rnd(2.5, 4.5)
+        b.jellyWobbleT = 0.45
+        spawnBurstParticles(at: CGPoint(x: b.x, y: b.y + 26), hearts: true)
+    }
+
     private func leaveLadder(_ b: SnowBuddy) {
         b.climb = nil
         b.body.position = .zero
@@ -244,7 +265,7 @@ extension SnowScene {
             return
         }
         if let m = manualLadder {
-            if t > m.until { manualLadder = nil } else { askForLadder(up: m.up, count: 3) }
+            if t > m.until { manualLadder = nil } else { askForLadder(up: m.up, count: 3, slide: m.slide) }
             return
         }
         crossLadderCooldown -= dt
@@ -255,7 +276,7 @@ extension SnowScene {
         let chance = buddies.count > home ? 0.9 : (buddies.count == home ? 0.5 : 0.12)
         guard buddies.count > 1, Double.random(in: 0...1) < chance else { return }
         let ups = [true, false].filter { ladderPeer(up: $0) != nil }
-        if let up = ups.randomElement() { askForLadder(up: up, count: Bool.random() ? 1 : 2) }
+        if let up = ups.randomElement() { askForLadder(up: up, count: Int.random(in: 1...2), slide: !up && Double.random(in: 0...1) < 0.65) }
     }
 
     /// 正在走向梯子或爬梯的小伙伴。返回 true 表示这一帧已处理
@@ -301,6 +322,11 @@ extension SnowScene {
             return true
         }
 
+        if let l = crossLadder, l.isSlide {
+            stepSlider(b, c, l, dt)
+            return true
+        }
+
         b.y += (c.up ? 1 : -1) * Self.climbSpeed * dt
         b.x = c.x
         let beat = b.y / 14 * .pi        // 一步一档
@@ -320,14 +346,7 @@ extension SnowScene {
                 b.falling = true
                 spawnBurstParticles(at: CGPoint(x: b.x, y: b.y + 26), hearts: true)
             } else if !c.up, b.y <= (ground?.topY ?? 0) {
-                leaveLadder(b)
-                b.y = ground?.topY ?? 0
-                b.prefersDock = false; b.windowPile = nil
-                b.groundSide = b.x < size.width / 2 ? -1 : 1
-                b.dir = -b.groundSide
-                b.action = .stroll; b.timer = rnd(2.5, 4.5)
-                b.jellyWobbleT = 0.45
-                spawnBurstParticles(at: CGPoint(x: b.x, y: b.y + 26), hearts: true)
+                landFromCrossing(b)
             }
             return true
         }
@@ -350,13 +369,17 @@ extension SnowScene {
         let up = (msg["up"] as? Bool) ?? true
         switch type {
         case "ladderCall":
-            callLadder(up: up)
+            callLadder(up: up, slide: (msg["slide"] as? Bool) ?? false)
 
         case "ladderAsk":
             guard crossLadder == nil, ladderAsk == nil, canUseLadder,
                   let from = msg["from"] as? String, let x = msg["x"] as? Double,
                   x > 10, x < Double(size.width) - 10 else { return }
-            placeLadder(x: CGFloat(x), isLower: !up, peer: from, isSource: false)
+            if (msg["slide"] as? Bool) == true {
+                placeSlide(x: CGFloat(x), isLower: true, peer: from, isSource: false)
+            } else {
+                placeLadder(x: CGFloat(x), isLower: !up, peer: from, isSource: false)
+            }
             SnowIPC.postPortal(["type": "ladderOK", "targetScreen": from, "from": hostScreen.localizedName])
 
         case "ladderOK":
@@ -376,7 +399,8 @@ extension SnowScene {
             if let l = crossLadder, !hasFullscreenApp {
                 b.x = l.x
                 b.y = up ? -Self.buddyH : size.height
-                b.climb = CrossClimb(phase: .climb, x: l.x, up: up, arriving: true, peer: l.peer)
+                b.climb = CrossClimb(phase: .climb, x: l.x, up: up, arriving: true, peer: l.peer,
+                                     v: CGFloat((msg["v"] as? Double) ?? 0))
             } else {
                 b.root.isHidden = hasFullscreenApp   // 爬到一半对面进了全屏：人先收下，退出全屏后再露面
             }

@@ -242,7 +242,7 @@ final class SnowScene: SKScene {
     var buddiesAway = false      // 伙伴全都去了另一块屏：本屏空着是正常的，不要再补一批
     var crossLadder: CrossLadder?
     var ladderAsk: CrossLadderAsk?
-    var manualLadder: (up: Bool, until: CGFloat)?
+    var manualLadder: (up: Bool, slide: Bool, until: CGFloat)?
     var crossLadderCooldown: CGFloat = CGFloat.random(in: 25...45)
     var draggedBuddy: SnowBuddy?
     var buddyDownPos = CGPoint.zero

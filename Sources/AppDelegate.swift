@@ -623,6 +623,13 @@ import SpriteKit
                 item.isEnabled = Cfg.dockBuddyEnabled && !stopRequested && !scene.hasFullscreenApp
                 menu.addItem(item)
             }
+            // 滑梯只能往下：对面在上就叫它们滑下来，对面在下就送过去
+            let slideItem = NSMenuItem(title: up ? "🛝 让 \(peer.localizedName) 的小伙伴滑下来" : "🛝 送小伙伴滑到 \(peer.localizedName)",
+                                       action: #selector(callLadderFromMenu(_:)), keyEquivalent: "")
+            slideItem.target = self
+            slideItem.representedObject = ["peer": peer.localizedName, "up": up, "away": !up, "slide": true] as [String: Any]
+            slideItem.isEnabled = Cfg.dockBuddyEnabled && !stopRequested && !scene.hasFullscreenApp
+            menu.addItem(slideItem)
             menu.addItem(.separator())
         }
         let quitItem = NSMenuItem(title: "退出 SnowTale", action: #selector(quitApp), keyEquivalent: "q")
@@ -2162,10 +2169,11 @@ import SpriteKit
     @objc func callLadderFromMenu(_ sender: NSMenuItem) {
         guard let d = sender.representedObject as? [String: Any], let peer = d["peer"] as? String,
               let up = d["up"] as? Bool, let away = d["away"] as? Bool else { return }
+        let slide = (d["slide"] as? Bool) ?? false
         if away {
-            scene.callLadder(up: up)
+            scene.callLadder(up: up, slide: slide)
         } else {
-            SnowIPC.postPortal(["type": "ladderCall", "targetScreen": peer, "up": !up])
+            SnowIPC.postPortal(["type": "ladderCall", "targetScreen": peer, "up": !up, "slide": slide])
         }
     }
 
