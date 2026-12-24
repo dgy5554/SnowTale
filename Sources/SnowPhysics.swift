@@ -159,6 +159,7 @@ let layers: [Layer] = [
     var decor: SKNode?           // snowman face / scarf / buttons drawn on this ball
     weak var shooter: SnowScene.SnowBuddy?
     var crossing = false         // 隔空雪仗：正飞往另一块屏，途中不与任何东西碰撞
+    var team = 0                 // 单屏雪仗：-1 左队 / +1 右队扔的
     var fromPeer = false         // 隔空雪仗：对面扔过来的
 
     init(body bodyTex: SKTexture, specks speckTex: SKTexture) {

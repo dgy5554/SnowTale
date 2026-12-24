@@ -128,7 +128,17 @@ extension SnowScene {
 
     private func finishFight(_ f: SnowFight) {
         let won = f.mine > f.theirs
-        let label = SKLabelNode(text: "\(won ? "🏆" : (f.mine == f.theirs ? "🤝" : "😵")) \(f.mine) : \(f.theirs)")
+        showBanner("\(won ? "🏆" : (f.mine == f.theirs ? "🤝" : "😵")) \(f.mine) : \(f.theirs)")
+        guard won else { return }
+        for b in buddies where !b.falling && b.climb == nil && b.wallSide == 0 && b.ladderProgress < 0 && b !== draggedBuddy {
+            b.vy = rnd(190, 270)
+            b.falling = true
+            spawnBurstParticles(at: CGPoint(x: b.x, y: b.y + 34), hearts: true)
+        }
+    }
+
+    func showBanner(_ text: String) {
+        let label = SKLabelNode(text: text)
         label.fontName = "HelveticaNeue-Bold"
         label.fontSize = 46
         label.fontColor = NSColor(calibratedRed: 1.0, green: 0.84, blue: 0.26, alpha: 1)
@@ -138,12 +148,6 @@ extension SnowScene {
         world.addChild(label)
         label.run(.sequence([.scale(to: 1.15, duration: 0.18), .scale(to: 1, duration: 0.1), .wait(forDuration: 3),
                              .fadeOut(withDuration: 0.5), .removeFromParent()]))
-        guard won else { return }
-        for b in buddies where !b.falling && b.climb == nil && b.wallSide == 0 && b.ladderProgress < 0 && b !== draggedBuddy {
-            b.vy = rnd(190, 270)
-            b.falling = true
-            spawnBurstParticles(at: CGPoint(x: b.x, y: b.y + 34), hearts: true)
-        }
     }
 
     func handleFightMessage(_ type: String, _ msg: [String: Any]) {

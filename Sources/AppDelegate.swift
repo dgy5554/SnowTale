@@ -1,3 +1,4 @@
+import AudioToolbox
 import Cocoa
 import SpriteKit
 
@@ -8,6 +9,8 @@ import SpriteKit
     var extraScenes: [SnowScene] = []
     var workerProcesses: [Process] = []
     var parentWatchTimer: Timer?
+    var focusTimer: Timer?
+    private var builtLayout = ""
     var allWindows: [OverlayWindow] { ([window].compactMap { $0 }) + extraWindows }
     var allScenes: [SnowScene] { ([scene].compactMap { $0 }) + extraScenes }
     var statusItem: NSStatusItem!
@@ -218,7 +221,12 @@ import SpriteKit
         }
     }
 
+    private func screenLayout() -> String {
+        Cfg.selectedScreenName + NSScreen.screens.map { "|\($0.localizedName) \($0.frame) \($0.backingScaleFactor) \($0.maximumFramesPerSecond)" }.joined()
+    }
+
     private func rebuildOverlaysForTargetScreens() {
+        builtLayout = screenLayout()
         terminateWorkers()
         let targets = Cfg.targetScreens
         guard let first = targets.first else { return }
@@ -378,6 +386,8 @@ import SpriteKit
         rebuildOverlaysForTargetScreens()
 
         if !Cfg.isWorkerProcess {
+            Focus.load()
+            scheduleFocusEnd()
             HolidayPlayer.shared.onStateChange = { [weak self] in
                 if self?.settingsShown == true { self?.refreshMusicUI() }
             }
@@ -640,6 +650,26 @@ import SpriteKit
             }
             menu.addItem(.separator())
         }
+        if scene.soloMode {
+            for (title, play) in [("🪜 爬梯子上窗口", SoloPlay.ladder), ("🛝 滑滑梯", .slide), ("🚡 坐缆车", .gondola), ("☃️ 分两队打雪仗", .fight)] {
+                let item = NSMenuItem(title: title, action: #selector(callSoloFromMenu(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = play
+                item.isEnabled = Cfg.dockBuddyEnabled && !stopRequested && !scene.hasFullscreenApp && (play != .fight || Cfg.snowballsEnabled)
+                menu.addItem(item)
+            }
+            menu.addItem(.separator())
+        }
+        if Focus.isOn {
+            let left = NSMenuItem(title: "⏳ 专注中，还剩 \(Focus.minutesLeft) 分钟", action: nil, keyEquivalent: "")
+            left.isEnabled = false
+            menu.addItem(left)
+        }
+        let focusItem = NSMenuItem(title: Focus.isOn ? "🫠 放弃专注（雪人会化掉）" : "🍅 开始专注 \(Focus.minutes) 分钟",
+                                   action: #selector(toggleFocus), keyEquivalent: "")
+        focusItem.target = self
+        menu.addItem(focusItem)
+        menu.addItem(.separator())
         let quitItem = NSMenuItem(title: "退出 SnowTale", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -2174,6 +2204,37 @@ import SpriteKit
         SnowIPC.broadcastConfig()
     }
 
+    @objc func callSoloFromMenu(_ sender: NSMenuItem) {
+        if let play = sender.representedObject as? SoloPlay { scene.callSolo(play) }
+    }
+
+    @objc func toggleFocus() {
+        if Focus.isOn { Focus.clear() } else { Focus.begin() }
+        scheduleFocusEnd()
+    }
+
+    /// 用定时器而不是画面帧来判断到点：全屏时画面可能停着，提示音照样要响
+    func scheduleFocusEnd() {
+        focusTimer?.invalidate()
+        focusTimer = nil
+        guard let end = Focus.end else { return }
+        let timer = Timer(fire: end, interval: 0, repeats: false) { _ in
+            Task { @MainActor in
+                guard Focus.isOn else { return }
+                Focus.clear()
+                Focus.celebrate = true
+                // 首次打开音频设备可能要几秒，不能卡住画面
+                DispatchQueue.global(qos: .userInitiated).async {
+                    var sound: SystemSoundID = 0
+                    let url = URL(fileURLWithPath: "/System/Library/Sounds/Glass.aiff") as CFURL
+                    if AudioServicesCreateSystemSoundID(url, &sound) == noErr { AudioServicesPlaySystemSound(sound) }
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        focusTimer = timer
+    }
+
     @objc func callCrossPlayFromMenu(_ sender: NSMenuItem) {
         guard let d = sender.representedObject as? [String: Any], let peer = d["peer"] as? String,
               let up = d["up"] as? Bool, let play = d["play"] as? String else { return }
@@ -2203,7 +2264,9 @@ import SpriteKit
         screensChanged()
     }
 
+    /// 系统在亮度、程序坞等变化时也会发屏幕通知；屏幕排列没变就不重建，否则会打断正在玩的东西
     @objc func screensChanged() {
+        guard screenLayout() != builtLayout else { return }
         rebuildOverlaysForTargetScreens()
     }
 }

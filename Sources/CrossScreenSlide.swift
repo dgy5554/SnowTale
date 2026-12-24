@@ -10,11 +10,14 @@ struct SlideTrack {
     private(set) var points: [CGPoint] = []
     private var dist: [CGFloat] = []
     let inward: CGFloat     // 朝屏幕中间的方向：+1 向右 / -1 向左
+    let floor: CGFloat      // 出口所在的高度：地面为 0，也可以是 Dock 顶
     var length: CGFloat { dist.last ?? 0 }
 
-    init(x: CGFloat, height: CGFloat, inward: CGFloat, reach: CGFloat) {
+    init(x: CGFloat, height: CGFloat, inward: CGFloat, reach: CGFloat, floor: CGFloat = 0) {
         self.inward = inward
-        let swing: CGFloat = 150, turns: CGFloat = 2.25, bendY: CGFloat = 62
+        self.floor = floor
+        let drop = height - floor
+        let swing: CGFloat = 150, turns: CGFloat = drop > 700 ? 2.25 : (drop > 380 ? 1.25 : 0.25), bendY = floor + 62
         func add(_ off: CGFloat, _ y: CGFloat) {
             let p = CGPoint(x: x + inward * off, y: y)
             dist.append(points.last.map { dist.last! + hypot(p.x - $0.x, p.y - $0.y) } ?? 0)
@@ -26,7 +29,7 @@ struct SlideTrack {
         }
         // 末段顺着原方向弯平，贴着地面出口
         let slope = (height - bendY) / (swing * .pi * turns)
-        let start = CGPoint(x: swing / 2, y: bendY), endY: CGFloat = 7
+        let start = CGPoint(x: swing / 2, y: bendY), endY = floor + 7
         let ctrl = CGPoint(x: start.x + (bendY - endY) / slope, y: endY)
         let end = CGPoint(x: ctrl.x + max(40, min(120, reach - ctrl.x)), y: endY)
         for i in 1...24 {
@@ -44,7 +47,7 @@ struct SlideTrack {
     }
 }
 
-@MainActor private enum SlideArt {
+@MainActor enum SlideArt {
     /// 整条滑道只画一次成贴图，运行时就是一个精灵
     static func trackNode(_ track: SlideTrack, height: CGFloat) -> SKSpriteNode {
         let xs = track.points.map { $0.x }
@@ -179,12 +182,15 @@ extension SnowScene {
         }
 
         // 冲出滑道：贴着雪地滑行，慢慢停下，不冲进 Dock
-        let gy = ground?.topY ?? 0
+        let onDock = track.floor > 0
+        let gy = onDock ? track.floor : ground?.topY ?? 0
         b.x += c.v * dt
         c.v *= exp(-2.1 * dt)
         b.y += (gy - b.y) * min(1, dt * 14)
         var lo: CGFloat = 24, hi = size.width - 24
-        if let d = dockRect { if b.x < d.midX { hi = max(lo, d.minX - 18) } else { lo = min(hi, d.maxX + 18) } }
+        if onDock, let d = dockPile {
+            lo = d.minX + 20; hi = max(lo, d.minX + d.width - 20)
+        } else if let d = dockRect, b.x < d.minX || b.x > d.maxX || !soloMode { if b.x < d.midX { hi = max(lo, d.minX - 18) } else { lo = min(hi, d.maxX + 18) } }
         let blocked = b.x <= lo && c.v < 0 || b.x >= hi && c.v > 0
         b.x = max(lo, min(hi, b.x))
         b.body.zRotation *= exp(-2.5 * dt)
@@ -195,6 +201,6 @@ extension SnowScene {
                        sourceID: -3, discardOnLanding: true)
         }
         b.climb = c
-        if blocked || abs(c.v) < 45 { landFromCrossing(b) }
+        if blocked || abs(c.v) < 45 { landFromCrossing(b, onDock: onDock && dockPile != nil) }
     }
 }

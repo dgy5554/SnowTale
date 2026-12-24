@@ -1048,10 +1048,13 @@ extension SnowScene {
                 b.body.yScale = 1.0
             }
 
+            if stepSoloRider(b, dt) || stepFighter(b, dt) || stepHelper(b, dt) { continue }
             if stepClimber(b, dt) { continue }
             if stepBoarder(b, dt) { continue }
 
             if b.ladderProgress >= 0 {
+                // 先走到梯脚再爬
+                if b.ladderProgress == 0, !walkBuddy(b, to: b.ladderStart.x, y: b.ladderStart.y, speed: 120, dt: dt) { continue }
                 b.ladderProgress += dt / 1.35
                 let p = min(1.0, b.ladderProgress)
                 b.x = b.ladderStart.x + (b.ladderEnd.x - b.ladderStart.x) * p

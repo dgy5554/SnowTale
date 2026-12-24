@@ -18,6 +18,8 @@ import SpriteKit
     var riders: [SKNode] = []
     var departAt: Double?
     var dropped = 0
+    var solo = false                // 单屏缆车：两头都在本屏
+    var start: SoloSpot?, end: SoloSpot?
     var duration: Double { Double(hypot(b.x - a.x, b.y - a.y)) / 150 }
 
     init(a: CGPoint, b: CGPoint, peer: String, isLower: Bool) {
@@ -121,7 +123,7 @@ extension SnowScene {
         return true
     }
 
-    private func placeGondola(a ga: CGPoint, b gb: CGPoint, peer: String, isLower: Bool) {
+    private func placeGondola(a ga: CGPoint, b gb: CGPoint, peer: String, isLower: Bool, masts: [(top: CGPoint, base: CGFloat)]? = nil) {
         let o = hostScreen.frame.origin
         let g = Gondola(a: CGPoint(x: ga.x - o.x, y: ga.y - o.y), b: CGPoint(x: gb.x - o.x, y: gb.y - o.y), peer: peer, isLower: isLower)
         g.root.zPosition = 8.3
@@ -135,11 +137,12 @@ extension SnowScene {
             cable.zPosition = h > 3 ? 0 : 0.02
             g.root.addChild(cable)
         }
-        let foot = isLower ? g.a : g.b
-        let mast = GondolaArt.mast(foot.y)
-        mast.position = CGPoint(x: foot.x, y: 0)
-        mast.zPosition = -0.1
-        g.root.addChild(mast)
+        for (foot, base) in masts ?? [(isLower ? g.a : g.b, 0)] {
+            let mast = GondolaArt.mast(foot.y - base)
+            mast.position = CGPoint(x: foot.x, y: base)
+            mast.zPosition = -0.1
+            g.root.addChild(mast)
+        }
         for (tex, z) in [(GondolaArt.back, 0.2), (GondolaArt.front, 0.8)] as [(SKTexture, CGFloat)] {
             let s = SKSpriteNode(texture: tex, size: GondolaArt.size)
             s.anchorPoint = CGPoint(x: 0.5, y: 82 / 84)
@@ -155,11 +158,38 @@ extension SnowScene {
         gondola = g
     }
 
+    func placeSoloGondola(a: CGPoint, b: CGPoint, start: SoloSpot?, end: SoloSpot?) {
+        let o = hostScreen.frame.origin
+        placeGondola(a: CGPoint(x: a.x + o.x, y: a.y + o.y), b: CGPoint(x: b.x + o.x, y: b.y + o.y), peer: "", isLower: true,
+                     masts: [(a, start?.topY ?? 0), (b, end?.topY ?? 0)])
+        gondola?.solo = true
+        gondola?.start = start
+        gondola?.end = end
+    }
+
+    /// 单屏：起点或终点的窗口没了，乘客从车厢里掉出来
+    private func spillGondola(_ g: Gondola) {
+        for i in g.dropped..<max(g.dropped, g.kinds.count) {
+            let b = spawnSingleBuddy(kind: g.kinds[i], nth: 0, animatePop: false)
+            b.prefersDock = false
+            b.x = max(20, min(size.width - 20, g.car.position.x + Gondola.seats[i % 3]))
+            b.y = max(0, g.car.position.y + Gondola.floorY)
+            b.vx = rnd(-80, 80); b.vy = rnd(60, 120)
+            b.falling = true
+            b.root.position = CGPoint(x: b.x, y: b.y)
+        }
+        removeGondola()
+    }
+
     private func removeGondola() {
         guard let g = gondola else { return }
         gondola = nil
         crossLadderCooldown = max(crossLadderCooldown, rnd(45, 80))
-        for b in buddies { b.boardSeat = nil }
+        soloCooldown = rnd(60, 110)
+        for b in buddies where b.boardSeat != nil {
+            b.boardSeat = nil
+            if g.solo { standHere(b) }
+        }
         g.root.run(.sequence([.fadeOut(withDuration: 0.4), .removeFromParent()]))
     }
 
@@ -167,7 +197,9 @@ extension SnowScene {
     func cancelGondola() {
         manualGondola = nil
         guard let g = gondola else { return }
-        if g.isLower, g.departAt == nil {
+        if g.solo {
+            settle(Array(g.kinds.dropFirst(g.dropped)), nearX: g.a.x)
+        } else if g.isLower, g.departAt == nil {
             SnowIPC.postPortal(["type": "gondolaEnd", "targetScreen": g.peer])
             settle(g.kinds, nearX: g.a.x)
         } else if !g.isLower, g.departAt != nil {
@@ -199,6 +231,10 @@ extension SnowScene {
             return
         }
         guard Cfg.dockBuddyEnabled else { cancelGondola(); return }
+        if g.solo, ![(g.start, g.a.x), (g.end, g.b.x)].allSatisfy({ s in s.0.map { spotHolds($0, at: [s.1]) } ?? true }) {
+            spillGondola(g)
+            return
+        }
         g.age += dt
         let now = CACurrentMediaTime()
         g.car.zRotation = CGFloat(sin(now * 1.7)) * (g.departAt == nil ? 0.012 : 0.045)
@@ -210,7 +246,7 @@ extension SnowScene {
                 for b in buddies { b.boardSeat = nil }
                 if g.kinds.isEmpty { cancelGondola(); return }
                 g.departAt = now + 0.7
-                SnowIPC.postPortal(["type": "gondolaGo", "targetScreen": g.peer, "kinds": g.kinds.map { $0.rawValue }, "at": now + 0.7])
+                if !g.solo { SnowIPC.postPortal(["type": "gondolaGo", "targetScreen": g.peer, "kinds": g.kinds.map { $0.rawValue }, "at": now + 0.7]) }
             } else if g.age > 20 {
                 removeGondola()     // 下屏没有动静了
             }
@@ -223,7 +259,7 @@ extension SnowScene {
         guard k >= 1 else { return }
         let since = now - depart - g.duration
         // 到站：一个接一个跳下去，朝屏幕中间飘
-        if !g.isLower, g.dropped < g.kinds.count, since > 0.3 + Double(g.dropped) * 0.55 {
+        if !g.isLower || g.solo, g.dropped < g.kinds.count, since > 0.3 + Double(g.dropped) * 0.55 {
             let i = g.dropped
             g.dropped += 1
             let seat = g.riders[i]
@@ -234,6 +270,7 @@ extension SnowScene {
             b.x = p.x; b.y = p.y
             b.dir = p.x < size.width / 2 ? 1 : -1
             b.vx = b.dir * rnd(120, 260); b.vy = rnd(130, 190)
+            if g.end != nil { b.vx = CGFloat(i - 1) * 50; b.vy = 110 }     // 直接下到窗口顶上
             b.falling = true
             b.root.xScale = b.dir
             b.root.position = p
@@ -245,14 +282,18 @@ extension SnowScene {
     /// 正走向缆车的小伙伴。返回 true 表示这一帧已处理
     func stepBoarder(_ b: SnowBuddy, _ dt: CGFloat) -> Bool {
         guard let seat = b.boardSeat else { return false }
-        guard let g = gondola, g.isLower, g.departAt == nil, b.windowPile == nil, !(b.prefersDock && dockPile != nil) else {
+        guard let g = gondola, g.isLower, g.departAt == nil,
+              g.solo ? b.windowPile === g.start?.pile : b.windowPile == nil && !(b.prefersDock && dockPile != nil) else {
             b.boardSeat = nil
             return false
         }
         if b.falling { return false }       // 被砸得跳起来：落地后接着走
+        if g.solo {
+            guard walkBuddy(b, to: g.a.x + Gondola.seats[seat], y: g.start?.topY, speed: 140, dt: dt) else { return true }
+        }
         let dx = g.a.x + Gondola.seats[seat] - b.x
         let step = 140 * dt
-        b.y = ground?.topY ?? 0
+        if !g.solo { b.y = ground?.topY ?? 0 }
         if abs(dx) > step {
             b.dir = dx > 0 ? 1 : -1
             b.x += b.dir * step

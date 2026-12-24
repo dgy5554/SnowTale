@@ -139,11 +139,11 @@ extension SnowScene {
 
     /// 同一时间只玩一样：梯子 / 滑梯、雪仗、缆车互相让路
     var canUseLadder: Bool {
-        fight == nil && gondola == nil && Cfg.dockBuddyEnabled && !hasFullscreenApp && !isPaused && snowfallEnabled && view?.isPaused == false
+        fight == nil && gondola == nil && soloLift == nil && soloFight == nil && Cfg.dockBuddyEnabled && !hasFullscreenApp && !isPaused && snowfallEnabled && view?.isPaused == false
     }
 
     func readyToClimb(_ b: SnowBuddy) -> Bool {
-        b.climb == nil && b.boardSeat == nil && b !== draggedBuddy && !b.falling && b.ladderProgress < 0 && b.wallSide == 0
+        b.climb == nil && b.boardSeat == nil && b.solo == nil && b.team == 0 && b.errand == nil && b !== draggedBuddy && !b.falling && b.ladderProgress < 0 && b.wallSide == 0
             && b.windowPile == nil && !(b.prefersDock && dockPile != nil) && t >= b.cannonActiveUntil
     }
 
@@ -231,7 +231,9 @@ extension SnowScene {
         manualLadder = nil
         ladderAsk = nil
         for b in buddies where b.climb != nil {
-            if b.climb?.handed == true { removeBuddyForPortal(b) } else { leaveLadder(b) }
+            if b.climb?.handed == true { removeBuddyForPortal(b); continue }
+            leaveLadder(b)
+            if b.y > (ground?.topY ?? 0) + 20 { b.prefersDock = false; b.falling = true }     // 在半空：掉下去，别瞬移
         }
         putAwayLadder()
     }
@@ -240,12 +242,13 @@ extension SnowScene {
         cancelLadder()
         cancelFight()
         cancelGondola()
+        cancelSolo()
     }
 
-    func landFromCrossing(_ b: SnowBuddy) {
+    func landFromCrossing(_ b: SnowBuddy, onDock: Bool = false) {
         leaveLadder(b)
-        b.y = ground?.topY ?? 0
-        b.prefersDock = false; b.windowPile = nil
+        b.y = (onDock ? dockPile : ground)?.topY ?? 0
+        b.prefersDock = onDock; b.windowPile = nil
         b.groundSide = b.x < size.width / 2 ? -1 : 1
         b.dir = -b.groundSide
         b.action = .stroll; b.timer = rnd(2.5, 4.5)
@@ -253,7 +256,7 @@ extension SnowScene {
         spawnBurstParticles(at: CGPoint(x: b.x, y: b.y + 26), hearts: true)
     }
 
-    private func leaveLadder(_ b: SnowBuddy) {
+    func leaveLadder(_ b: SnowBuddy) {
         b.climb = nil
         b.body.position = .zero
         b.body.zRotation = 0

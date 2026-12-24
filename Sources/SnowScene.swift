@@ -217,6 +217,10 @@ final class SnowScene: SKScene {
         var lastShotT: CGFloat = -10
         var climb: CrossClimb?    // 正在使用跨屏长梯
         var boardSeat: Int?       // 正走向缆车的几号座
+        var solo: SoloRide?       // 正在玩单屏的梯子 / 滑梯
+        var team = 0              // 单屏雪仗的队伍
+        var post: CGFloat = 0     // 雪仗时守的位置
+        var errand: CGFloat?      // 正去给专注雪人添雪，值为还要拍几秒
         var dropThrough = false   // 被用户用力往下甩：允许穿过底边落到下方屏幕
 
         init(kind: BuddyKind, root: SKNode, body: SKNode, pawF: SKNode,
@@ -242,6 +246,11 @@ final class SnowScene: SKScene {
     var buddies: [SnowBuddy] = []
     var buddiesAway = false      // 伙伴全都去了另一块屏：本屏空着是正常的，不要再补一批
     var crossLadder: CrossLadder?
+    var soloLift: SoloLift?
+    var soloFight: SoloFight?
+    var soloCooldown: CGFloat = CGFloat.random(in: 30...55)
+    var manualSolo: (play: SoloPlay, until: CGFloat)?
+    var focusSnowman: FocusSnowman?
     var fight: SnowFight?
     var fightAskUntil: CGFloat = 0
     var fightCooldown: CGFloat = CGFloat.random(in: 70...130)
@@ -479,6 +488,7 @@ final class SnowScene: SKScene {
             applyDockFrame(nil, error: "全屏应用中程序坞已隐藏", trusted: dockTracker.isTrusted)
             draggedBuddy = nil
             cancelCrossPlay()
+            focusSnowman?.setHidden(true)
             cannonRoot.removeAllChildren()
             cannonRoot.isHidden = true
             for b in buddies {
@@ -541,6 +551,7 @@ final class SnowScene: SKScene {
             ground?.shade.isHidden = false
             ground?.rim.isHidden = false
             cannonRoot.isHidden = false
+            focusSnowman?.setHidden(false)
             for b in buddies { b.root.isHidden = false }
             treeRoot.isHidden = !Cfg.christmasTreesEnabled
             for b in balls { b.node.isHidden = false }
@@ -568,6 +579,8 @@ final class SnowScene: SKScene {
             stepTrees(dt)
             stepCrossLadder(dt)
             stepFight(dt)
+            stepSolo(dt)
+            stepFocus(dt)
             stepGondola(dt)
             stepBuddies(dt)
         }
@@ -666,6 +679,8 @@ final class SnowScene: SKScene {
             buddy.ladderProgress = -1
             buddy.climb = nil
             buddy.boardSeat = nil
+            buddy.solo = nil
+            buddy.errand = nil
             buddy.wallSide = 0
             buddy.windowPile = nil
             buddy.falling = false
@@ -1218,11 +1233,11 @@ final class SnowScene: SKScene {
                     }
                     poof(b)
                     gone = true
-                } else if b.shooter != nil || b.fromPeer, let hitBuddy = buddies.first(where: { $0 !== b.shooter && !$0.falling && $0.wallSide == 0 && t - $0.lastShotT > 0.7 && abs(b.x - $0.x) < 22 && abs(b.y - ($0.y + 18)) < 26 }) {
+                } else if b.shooter != nil || b.fromPeer, let hitBuddy = buddies.first(where: { $0 !== b.shooter && (b.team == 0 || $0.team != b.team) && !$0.falling && $0.wallSide == 0 && t - $0.lastShotT > 0.7 && abs(b.x - $0.x) < 22 && abs(b.y - ($0.y + 18)) < 26 }) {
                     // 炮弹雪球打中其他卡通伙伴：惊跳冒星花！
                     hitBuddy.vy = 200
                     hitBuddy.falling = true
-                    if b.fromPeer { noteFightHit() }
+                    if b.team != 0 { noteTeamHit(by: b.team) } else if b.fromPeer { noteFightHit() }
                     spawnBurstParticles(at: CGPoint(x: hitBuddy.x, y: hitBuddy.y + 30), hearts: false)
                     poof(b)
                     gone = true
@@ -1501,6 +1516,12 @@ final class SnowScene: SKScene {
         let alive = Cfg.snowOnWindows ? Set(newOrder.map { $0.id }) : Set<Int>()
         for (id, pile) in piles where !alive.contains(id) {
             if !spaceSwitching { release(pile, vel: .zero, id: id) }
+            // windowPile 是弱引用，得趁它还在时让上面的小伙伴掉下去，否则会瞬移到地面
+            for b in buddies where b.windowPile === pile {
+                b.windowPile = nil
+                b.prefersDock = false
+                if b !== draggedBuddy { b.falling = true }
+            }
             pile.remove()
             piles[id] = nil
             lastRect[id] = nil
@@ -1525,8 +1546,14 @@ final class SnowScene: SKScene {
                     } else if abs(old.width - r.width) > 0.5 {
                         // Width changed: drop the snow and start a new pile
                         release(pile, vel: .zero, id: id)
+                        let fresh = Pile(minX: pileMinX, topY: r.maxY, width: pileW, maxH: Cfg.windowPileMax, parent: world)
+                        for b in buddies where b.windowPile === pile {
+                            let onTop = b.x > pileMinX + 12 && b.x < pileMinX + pileW - 12 && abs(b.y - r.maxY) < 40
+                            b.windowPile = onTop ? fresh : nil
+                            if !onTop, b !== draggedBuddy { b.prefersDock = false; b.falling = true }
+                        }
                         pile.remove()
-                        piles[id] = Pile(minX: pileMinX, topY: r.maxY, width: pileW, maxH: Cfg.windowPileMax, parent: world)
+                        piles[id] = fresh
                     } else if abs(old.minX - r.minX) > 0.3 || abs(old.maxY - r.maxY) > 0.3 {
                         // Window dragged: fling the snow off
                         let v = CGVector(dx: (r.minX - old.minX) / dt, dy: (r.maxY - old.maxY) / dt)
