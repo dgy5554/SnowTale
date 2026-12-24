@@ -132,17 +132,18 @@ extension SnowScene {
     }
 
     /// 两块屏重叠区域的左右两端（本屏坐标）。梯子只贴边放，不挡屏幕中间的内容
-    private func ladderSlots(with peer: NSScreen) -> (left: CGFloat, right: CGFloat) {
+    func ladderSlots(with peer: NSScreen) -> (left: CGFloat, right: CGFloat) {
         let my = hostScreen.frame
         return (max(peer.frame.minX, my.minX) - my.minX + 34, min(peer.frame.maxX, my.maxX) - my.minX - 34)
     }
 
-    private var canUseLadder: Bool {
-        Cfg.dockBuddyEnabled && !hasFullscreenApp && !isPaused && snowfallEnabled && view?.isPaused == false
+    /// 同一时间只玩一样：梯子 / 滑梯、雪仗、缆车互相让路
+    var canUseLadder: Bool {
+        fight == nil && gondola == nil && Cfg.dockBuddyEnabled && !hasFullscreenApp && !isPaused && snowfallEnabled && view?.isPaused == false
     }
 
-    private func readyToClimb(_ b: SnowBuddy) -> Bool {
-        b.climb == nil && b !== draggedBuddy && !b.falling && b.ladderProgress < 0 && b.wallSide == 0
+    func readyToClimb(_ b: SnowBuddy) -> Bool {
+        b.climb == nil && b.boardSeat == nil && b !== draggedBuddy && !b.falling && b.ladderProgress < 0 && b.wallSide == 0
             && b.windowPile == nil && !(b.prefersDock && dockPile != nil) && t >= b.cannonActiveUntil
     }
 
@@ -150,7 +151,7 @@ extension SnowScene {
 
     /// 手动叫梯子：此刻没人站在地面上时，会在几秒内持续重试
     func callLadder(up: Bool, slide: Bool = false) {
-        manualLadder = (up, slide && !up, t + 8)
+        manualLadder = (up, slide && !up, t + 20)
     }
 
     @discardableResult
@@ -235,6 +236,12 @@ extension SnowScene {
         putAwayLadder()
     }
 
+    func cancelCrossPlay() {
+        cancelLadder()
+        cancelFight()
+        cancelGondola()
+    }
+
     func landFromCrossing(_ b: SnowBuddy) {
         leaveLadder(b)
         b.y = ground?.topY ?? 0
@@ -276,7 +283,9 @@ extension SnowScene {
         let chance = buddies.count > home ? 0.9 : (buddies.count == home ? 0.5 : 0.12)
         guard buddies.count > 1, Double.random(in: 0...1) < chance else { return }
         let ups = [true, false].filter { ladderPeer(up: $0) != nil }
-        if let up = ups.randomElement() { askForLadder(up: up, count: Int.random(in: 1...2), slide: !up && Double.random(in: 0...1) < 0.65) }
+        guard let up = ups.randomElement() else { return }
+        if up, Double.random(in: 0...1) < 0.4, askForGondola() { return }
+        askForLadder(up: up, count: Int.random(in: 1...2), slide: !up && Double.random(in: 0...1) < 0.65)
     }
 
     /// 正在走向梯子或爬梯的小伙伴。返回 true 表示这一帧已处理
@@ -408,7 +417,7 @@ extension SnowScene {
             b.root.position = CGPoint(x: b.x, y: b.y)
 
         default:
-            break
+            handleFightMessage(type, msg)
         }
     }
 }

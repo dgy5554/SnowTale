@@ -244,7 +244,7 @@ import SpriteKit
                     skView.presentScene(sc)
                 } else {
                     // 副屏进程会重开并带上全员，主屏也恢复到设定数量
-                    scene.cancelLadder()
+                    scene.cancelCrossPlay()
                     scene.buddiesAway = false
                     scene.syncBuddiesToCfg()
                 }
@@ -630,6 +630,14 @@ import SpriteKit
             slideItem.representedObject = ["peer": peer.localizedName, "up": up, "away": !up, "slide": true] as [String: Any]
             slideItem.isEnabled = Cfg.dockBuddyEnabled && !stopRequested && !scene.hasFullscreenApp
             menu.addItem(slideItem)
+            for (title, play) in [(up ? "🚡 送小伙伴坐缆车去 \(peer.localizedName)" : "🚡 让 \(peer.localizedName) 的小伙伴坐缆车上来", "gondola"),
+                                  ("☃️ 和 \(peer.localizedName) 打雪仗", "fight")] {
+                let item = NSMenuItem(title: title, action: #selector(callCrossPlayFromMenu(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = ["peer": peer.localizedName, "up": up, "play": play] as [String: Any]
+                item.isEnabled = slideItem.isEnabled && (play != "fight" || Cfg.snowballsEnabled)
+                menu.addItem(item)
+            }
             menu.addItem(.separator())
         }
         let quitItem = NSMenuItem(title: "退出 SnowTale", action: #selector(quitApp), keyEquivalent: "q")
@@ -2164,6 +2172,18 @@ import SpriteKit
         Cfg.jingle.toggle()
         jinglePill?.isSelectedState = Cfg.jingle
         SnowIPC.broadcastConfig()
+    }
+
+    @objc func callCrossPlayFromMenu(_ sender: NSMenuItem) {
+        guard let d = sender.representedObject as? [String: Any], let peer = d["peer"] as? String,
+              let up = d["up"] as? Bool, let play = d["play"] as? String else { return }
+        if play == "fight" {
+            scene.callFight(up: up)
+        } else if up {
+            scene.callGondola()
+        } else {
+            SnowIPC.postPortal(["type": "gondolaCall", "targetScreen": peer])
+        }
     }
 
     @objc func callLadderFromMenu(_ sender: NSMenuItem) {

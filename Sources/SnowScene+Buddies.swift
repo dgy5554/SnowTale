@@ -1049,6 +1049,7 @@ extension SnowScene {
             }
 
             if stepClimber(b, dt) { continue }
+            if stepBoarder(b, dt) { continue }
 
             if b.ladderProgress >= 0 {
                 b.ladderProgress += dt / 1.35

@@ -202,6 +202,7 @@ extension SnowScene {
         let radii = oldStack.map { Double($0.r) }
         let burst = b.burstOnLand
         let vel = b.vel
+        let fighting = b.crossing
         removeDecor(stackOf: b)
         for part in oldStack { part.markedForRemoval = true }
 
@@ -211,6 +212,7 @@ extension SnowScene {
             "radii": radii,
             "snowman": hadSnowman,
             "burst": burst,
+            "fight": fighting,
             "x": Double(x),
             "y": Double(y),
             "vx": Double(vel.dx),
@@ -326,7 +328,12 @@ extension SnowScene {
                   let bt = ballTex, let st = speckTex else { return }
             let clampedX = max(20, min(size.width - 20, CGFloat((msg["x"] as? Double) ?? 100)))
             let startY = CGFloat((msg["y"] as? Double) ?? Double(size.height - 30))
-            let vel = CGVector(dx: (msg["vx"] as? Double) ?? 0, dy: (msg["vy"] as? Double) ?? -200)
+            var vel = CGVector(dx: (msg["vx"] as? Double) ?? 0, dy: (msg["vy"] as? Double) ?? -200)
+            let fighting = (msg["fight"] as? Bool) ?? false
+            if fighting {
+                guard !hasFullscreenApp else { return }
+                vel = aimedVelocity(from: CGPoint(x: clampedX, y: startY), vel: vel)
+            }
             let burst = (msg["burst"] as? Bool) ?? false
             var newStack: [Snowball] = []
             for (idx, rVal) in radii.enumerated() {
@@ -339,6 +346,7 @@ extension SnowScene {
                     nb.falling = true
                     nb.vel = vel
                     nb.burstOnLand = burst
+                    nb.fromPeer = fighting
                     nb.dropStartY = startY
                 } else {
                     let prev = newStack[idx - 1]

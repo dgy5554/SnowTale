@@ -216,6 +216,7 @@ final class SnowScene: SKScene {
         var cannonActiveUntil: CGFloat = -10
         var lastShotT: CGFloat = -10
         var climb: CrossClimb?    // 正在使用跨屏长梯
+        var boardSeat: Int?       // 正走向缆车的几号座
         var dropThrough = false   // 被用户用力往下甩：允许穿过底边落到下方屏幕
 
         init(kind: BuddyKind, root: SKNode, body: SKNode, pawF: SKNode,
@@ -241,6 +242,14 @@ final class SnowScene: SKScene {
     var buddies: [SnowBuddy] = []
     var buddiesAway = false      // 伙伴全都去了另一块屏：本屏空着是正常的，不要再补一批
     var crossLadder: CrossLadder?
+    var fight: SnowFight?
+    var fightAskUntil: CGFloat = 0
+    var fightCooldown: CGFloat = CGFloat.random(in: 70...130)
+    var manualFight: (up: Bool, until: CGFloat)?
+    var gondola: Gondola?
+    var gondolaAskUntil: CGFloat = 0
+    var gondolaRoute: (a: CGPoint, b: CGPoint)?
+    var manualGondola: CGFloat?
     var ladderAsk: CrossLadderAsk?
     var manualLadder: (up: Bool, slide: Bool, until: CGFloat)?
     var crossLadderCooldown: CGFloat = CGFloat.random(in: 25...45)
@@ -469,7 +478,7 @@ final class SnowScene: SKScene {
         if isFS {
             applyDockFrame(nil, error: "全屏应用中程序坞已隐藏", trusted: dockTracker.isTrusted)
             draggedBuddy = nil
-            cancelLadder()
+            cancelCrossPlay()
             cannonRoot.removeAllChildren()
             cannonRoot.isHidden = true
             for b in buddies {
@@ -558,6 +567,8 @@ final class SnowScene: SKScene {
         if !hasFullscreenApp {
             stepTrees(dt)
             stepCrossLadder(dt)
+            stepFight(dt)
+            stepGondola(dt)
             stepBuddies(dt)
         }
         stepMeteor(dt)
@@ -654,6 +665,7 @@ final class SnowScene: SKScene {
             if let ln = buddy.ladderNode { ln.removeFromParent(); buddy.ladderNode = nil }
             buddy.ladderProgress = -1
             buddy.climb = nil
+            buddy.boardSeat = nil
             buddy.wallSide = 0
             buddy.windowPile = nil
             buddy.falling = false
@@ -1156,7 +1168,8 @@ final class SnowScene: SKScene {
                 if b.decor == nil && above(b) == nil {
                     b.specks.zRotation -= b.vel.dx * dt / b.r
                 }
-                if b.vel.dy < 0, let p = landingSurface(x: b.x, from: prevBottom, to: b.y - b.r) {
+                if b.vel.dy < 0, !b.crossing, let p = landingSurface(x: b.x, from: prevBottom, to: b.y - b.r),
+                   !b.fromPeer || p === ground || p === dockPile {
                     let fallDist = b.dropStartY - (p.topY + b.r)
                     let shouldShatter: Bool = {
                         if b.burstOnLand || b.shooter != nil { return true }
@@ -1205,10 +1218,11 @@ final class SnowScene: SKScene {
                     }
                     poof(b)
                     gone = true
-                } else if b.shooter != nil, let hitBuddy = buddies.first(where: { $0 !== b.shooter && !$0.falling && $0.wallSide == 0 && t - $0.lastShotT > 0.7 && abs(b.x - $0.x) < 22 && abs(b.y - ($0.y + 18)) < 26 }) {
+                } else if b.shooter != nil || b.fromPeer, let hitBuddy = buddies.first(where: { $0 !== b.shooter && !$0.falling && $0.wallSide == 0 && t - $0.lastShotT > 0.7 && abs(b.x - $0.x) < 22 && abs(b.y - ($0.y + 18)) < 26 }) {
                     // 炮弹雪球打中其他卡通伙伴：惊跳冒星花！
                     hitBuddy.vy = 200
                     hitBuddy.falling = true
+                    if b.fromPeer { noteFightHit() }
                     spawnBurstParticles(at: CGPoint(x: hitBuddy.x, y: hitBuddy.y + 30), hearts: false)
                     poof(b)
                     gone = true
