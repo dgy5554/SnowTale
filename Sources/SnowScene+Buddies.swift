@@ -1003,6 +1003,10 @@ extension SnowScene {
             if b.jellyWobbleT > 0 { b.jellyWobbleT = max(0, b.jellyWobbleT - dt) }
 
             if b === draggedBuddy {
+                if (NSEvent.pressedMouseButtons & 1) == 0 {
+                    releaseActiveDrag()
+                    break
+                }
                 buddyDragTarget = self.localMouse
                 if checkCrossScreenBuddyDrag() { break }
                 if let ln = b.ladderNode { ln.removeFromParent(); b.ladderNode = nil }

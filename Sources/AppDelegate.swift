@@ -6,6 +6,8 @@ import SpriteKit
     var scene: SnowScene!
     var extraWindows: [OverlayWindow] = []
     var extraScenes: [SnowScene] = []
+    var workerProcesses: [Process] = []
+    var parentWatchTimer: Timer?
     var allWindows: [OverlayWindow] { ([window].compactMap { $0 }) + extraWindows }
     var allScenes: [SnowScene] { ([scene].compactMap { $0 }) + extraScenes }
     var statusItem: NSStatusItem!
@@ -150,10 +152,10 @@ import SpriteKit
         do { try p.run(); p.waitUntilExit() } catch {}
     }
 
-    private func targetFrameRate() -> Int {
+    private func targetFrameRate(for screen: NSScreen? = nil) -> Int {
         if Cfg.saveBattery { return 30 }
-        let screenFPS = Cfg.activeScreen.maximumFramesPerSecond
-        return max(60, screenFPS)
+        let fps = (screen ?? Cfg.activeScreen).maximumFramesPerSecond
+        return max(60, fps)
     }
 
     private func makeOverlayPair(for screen: NSScreen, isPrimary: Bool) -> (OverlayWindow, SnowScene) {
@@ -171,7 +173,7 @@ import SpriteKit
 
         let view = OverlaySKView(frame: NSRect(origin: .zero, size: screen.frame.size))
         view.allowsTransparency = true
-        view.preferredFramesPerSecond = targetFrameRate()
+        view.preferredFramesPerSecond = targetFrameRate(for: screen)
         view.ignoresSiblingOrder = true
 
         let sc = SnowScene(size: screen.frame.size)
@@ -192,14 +194,32 @@ import SpriteKit
         return (w, sc)
     }
 
-    private func rebuildOverlaysForTargetScreens() {
-        for ew in extraWindows {
-            (ew.contentView as? SKView)?.presentScene(nil)
-            ew.orderOut(nil)
+    private func terminateWorkers() {
+        for p in workerProcesses {
+            if p.isRunning { p.terminate() }
         }
-        extraWindows.removeAll()
-        extraScenes.removeAll()
+        workerProcesses.removeAll()
+    }
 
+    private func spawnWorkers(for screens: ArraySlice<NSScreen>) {
+        guard !Cfg.isWorkerProcess, let exe = Bundle.main.executablePath else { return }
+        let myPID = "\(getpid())"
+        for scr in screens {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: exe)
+            p.arguments = ["--worker-screen", scr.localizedName, "--parent-pid", myPID]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+            workerProcesses.append(p)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            SnowIPC.broadcastConfig(action: "sync")
+        }
+    }
+
+    private func rebuildOverlaysForTargetScreens() {
+        terminateWorkers()
         let targets = Cfg.targetScreens
         guard let first = targets.first else { return }
 
@@ -211,7 +231,7 @@ import SpriteKit
             window.setFrame(first.frame, display: true)
             if let skView = window.contentView as? SKView {
                 skView.frame = NSRect(origin: .zero, size: first.frame.size)
-                skView.preferredFramesPerSecond = targetFrameRate()
+                skView.preferredFramesPerSecond = targetFrameRate(for: first)
                 if scene.hostScreenName != first.localizedName || abs(scene.size.width - first.frame.size.width) > 1 || abs(scene.size.height - first.frame.size.height) > 1 {
                     let sc = SnowScene(size: first.frame.size)
                     sc.hostScreenName = first.localizedName
@@ -227,25 +247,138 @@ import SpriteKit
             if !stopRequested { window.orderFrontRegardless() }
         }
 
-        if targets.count > 1 {
-            for scr in targets.dropFirst() {
-                let (ew, esc) = makeOverlayPair(for: scr, isPrimary: false)
-                extraWindows.append(ew)
-                extraScenes.append(esc)
+        if !Cfg.isWorkerProcess && targets.count > 1 {
+            spawnWorkers(for: targets.dropFirst())
+        }
+    }
+
+    private func setupIPCListeners() {
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(self, selector: #selector(onPortalNotification(_:)), name: SnowIPC.portalChannel, object: nil, suspensionBehavior: .deliverImmediately)
+        if Cfg.isWorkerProcess {
+            dnc.addObserver(self, selector: #selector(onConfigNotification(_:)), name: SnowIPC.configChannel, object: nil, suspensionBehavior: .deliverImmediately)
+            if Cfg.parentPID > 0 {
+                let ppid = Cfg.parentPID
+                parentWatchTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+                    if kill(ppid, 0) != 0 {
+                        exit(0)
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func onPortalNotification(_ note: Notification) {
+        guard let json = note.object as? String,
+              let data = json.data(using: .utf8),
+              let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        scene?.handleIncomingPortal(dict)
+    }
+
+    @objc private func onConfigNotification(_ note: Notification) {
+        guard Cfg.isWorkerProcess,
+              let json = note.object as? String,
+              let data = json.data(using: .utf8),
+              let d = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+        let oldSpeed = Cfg.fallSpeed
+        if let v = d["targetFlakes"] as? Int { Cfg.targetFlakes = v }
+        if let v = d["flakeSizeScale"] as? Double { Cfg.flakeSizeScale = CGFloat(v) }
+        if let v = d["windBias"] as? Double { Cfg.windBias = CGFloat(v) }
+        if let v = d["driftDepth"] as? Double {
+            let nextD = CGFloat(v)
+            if abs(nextD - Cfg.driftDepth) > 0.2 {
+                Cfg.driftDepth = nextD
+                scene?.syncDriftDepth()
+            }
+        }
+        if abs(Cfg.fallSpeed - oldSpeed) > 0.01 {
+            scene?.rescaleFlakeSpeeds(from: oldSpeed, to: Cfg.fallSpeed)
+        }
+        if let v = d["snowOnWindows"] as? Bool, v != Cfg.snowOnWindows { scene?.setSnowOnWindows(v) }
+        if let v = d["snowOnDock"] as? Bool, v != Cfg.snowOnDock { scene?.setSnowOnDock(v) }
+        if let v = d["dockHoverDropSnow"] as? Bool { Cfg.dockHoverDropSnow = v }
+        if let v = d["autoClear"] as? Bool { Cfg.autoClear = v }
+        if let v = d["snowballsEnabled"] as? Bool { Cfg.snowballsEnabled = v }
+        if let v = d["plowStyle"] as? Int { Cfg.plowStyle = v }
+        if let v = d["plowSpeedScale"] as? Double { Cfg.plowSpeedScale = CGFloat(v) }
+        if let v = d["plowLivePreview"] as? Bool { Cfg.plowLivePreview = v }
+        if let v = d["sweepInterval"] as? Double { Cfg.sweepInterval = CGFloat(v) }
+        if let v = d["garlandTwinkle"] as? Double { Cfg.garlandTwinkle = CGFloat(v) }
+        if let ge = d["garlandsEnabled"] as? Bool, let gp = d["garlandPreset"] as? Int {
+            let changed = (ge != Cfg.garlandsEnabled) || (gp != Cfg.garlandPreset)
+            Cfg.garlandsEnabled = ge
+            Cfg.garlandPreset = gp
+            if changed { scene?.rebuildGarlands() }
+        }
+        if let te = d["christmasTreesEnabled"] as? Bool, let tp = d["christmasTreePlacement"] as? Int {
+            let changed = (te != Cfg.christmasTreesEnabled) || (tp != Cfg.christmasTreePlacement)
+            Cfg.christmasTreesEnabled = te
+            Cfg.christmasTreePlacement = tp
+            if changed { scene?.setChristmasTrees(te, placement: tp) }
+        }
+        if let counts = d["buddyCounts"] as? [Int] { Cfg.buddyCounts = counts }
+        if let be = d["dockBuddyEnabled"] as? Bool {
+            if be != Cfg.dockBuddyEnabled {
+                scene?.setDockBuddyEnabled(be)
+            } else {
+                scene?.syncBuddiesToCfg()
+            }
+        }
+        if let v = d["showOverFullscreen"] as? Bool, v != Cfg.showOverFullscreen {
+            Cfg.showOverFullscreen = v
+            handleFullscreenState(scene.hasFullscreenApp)
+        }
+        if let v = d["saveBattery"] as? Bool, v != Cfg.saveBattery {
+            Cfg.saveBattery = v
+            (window.contentView as? SKView)?.preferredFramesPerSecond = targetFrameRate(for: Cfg.activeScreen)
+        }
+        if let v = d["reindeerInterval"] as? Double { Cfg.reindeerInterval = CGFloat(v) }
+        if let v = d["jingle"] as? Bool { Cfg.jingle = v }
+        if let v = d["santaWithReindeer"] as? Bool { Cfg.santaWithReindeer = v }
+
+        if let action = d["action"] as? String {
+            switch action {
+            case "pause":
+                if !stopRequested { togglePause() }
+            case "resume":
+                if stopRequested { togglePause() }
+            case "sweep":
+                if !scene.isPaused && !scene.cleanupActive { scene.startCleanup(force: true) }
+            case "fly":
+                if !scene.isPaused { scene.startReindeer() }
+            case "santa":
+                if !scene.isPaused { scene.startReindeer(forceWithSanta: true) }
+            case "snowman":
+                if !scene.isPaused { scene.buildRandomSnowman() }
+            case "shake":
+                if !scene.isPaused { scene.shakeItOff() }
+            case "burst":
+                if !scene.isPaused { scene.snowBurst() }
+            case "addTree":
+                if !scene.isPaused { scene.addExtraTree() }
+            case "clearTrees":
+                scene.clearTreesOneByOne()
+            case "previewPlow":
+                if Cfg.plowLivePreview && !scene.isPaused { scene.previewPlowStyle() }
+            default:
+                break
             }
         }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        setupIPCListeners()
         rebuildOverlaysForTargetScreens()
 
-        HolidayPlayer.shared.onStateChange = { [weak self] in
-            if self?.settingsShown == true { self?.refreshMusicUI() }
+        if !Cfg.isWorkerProcess {
+            HolidayPlayer.shared.onStateChange = { [weak self] in
+                if self?.settingsShown == true { self?.refreshMusicUI() }
+            }
+            setupStatusItem()
+            NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
+                                                   name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            idleTimer = Timer.scheduledTimer(timeInterval: 5.0, target: self, selector: #selector(checkIdleScreensaver), userInfo: nil, repeats: true)
         }
-
-        setupStatusItem()
-        NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
-                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
 
         let ws = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
@@ -256,7 +389,6 @@ import SpriteKit
         }
         ws.addObserver(self, selector: #selector(spaceChanged),
                        name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
-        idleTimer = Timer.scheduledTimer(timeInterval: 5.0, target: self, selector: #selector(checkIdleScreensaver), userInfo: nil, repeats: true)
     }
 
     @objc func checkIdleScreensaver() {
@@ -269,6 +401,7 @@ import SpriteKit
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        terminateWorkers()
         auroraSaver.stop()
         Stats.shared.flush()
     }
@@ -1442,6 +1575,7 @@ import SpriteKit
     // MARK: - 控件状态同步
 
     func refreshSettingsView() {
+        guard !Cfg.isWorkerProcess else { return }
         if stopRequested {
             statusBadgeLabel?.stringValue = "已暂停"
             statusDot?.layer?.backgroundColor = NSColor.systemGray.cgColor
@@ -1625,11 +1759,13 @@ import SpriteKit
         Cfg.targetFlakes = Int(round(v))
         snowfallBadge?.stringValue = " \(snowfallLabel(Cfg.targetFlakes)) "
         for sc in allScenes { sc.rescaleFlakeSpeeds(from: oldSpeed, to: Cfg.fallSpeed) }
+        SnowIPC.broadcastConfig()
     }
 
     func applyFlakeSize(_ v: Double) {
         Cfg.flakeSizeScale = CGFloat(v)
         flakeSizeBadge?.stringValue = " \(flakeSizeLabel(Cfg.flakeSizeScale)) "
+        SnowIPC.broadcastConfig()
     }
 
     func applyWind(_ raw: Double) {
@@ -1637,17 +1773,20 @@ import SpriteKit
         if abs(v) < 0.05 { v = 0; windSlider?.doubleValue = 0 }
         Cfg.windBias = v
         windBadge?.stringValue = " \(windLabel(v)) "
+        SnowIPC.broadcastConfig()
     }
 
     func applyDrift(_ v: Double) {
         Cfg.driftDepth = CGFloat(round(v))
         driftBadge?.stringValue = " \(Int(Cfg.driftDepth)) pt "
         for sc in allScenes { sc.syncDriftDepth() }
+        SnowIPC.broadcastConfig()
     }
 
     func applyTwinkle(_ v: Double) {
         Cfg.garlandTwinkle = CGFloat(v)
         twinkleBadge?.stringValue = " \(twinkleLabel(Cfg.garlandTwinkle)) "
+        SnowIPC.broadcastConfig()
     }
 
     func applyPlowSpeed(_ v: Double) {
@@ -1664,21 +1803,25 @@ import SpriteKit
                 }
             }
         }
+        SnowIPC.broadcastConfig()
     }
 
     func addTreeNow() {
         guard !scene.isPaused else { return }
         for sc in allScenes { sc.addExtraTree() }
         treeSwitch?.isOn = true
+        SnowIPC.broadcastConfig(action: "addTree")
     }
 
     func clearTreesNow() {
         for sc in allScenes { sc.clearTreesOneByOne() }
+        SnowIPC.broadcastConfig(action: "clearTrees")
     }
 
     func toggleDockHoverDropSnow() {
         Cfg.dockHoverDropSnow.toggle()
         dockDropSwitch?.isOn = Cfg.dockHoverDropSnow
+        SnowIPC.broadcastConfig()
     }
 
     func startAuroraScreensaverNow() {
@@ -1706,22 +1849,26 @@ import SpriteKit
             for sc in allScenes { sc.previewPlowStyle() }
             refreshStatsLabels()
         }
+        SnowIPC.broadcastConfig(action: (Cfg.plowLivePreview && !scene.isPaused) ? "previewPlow" : "sync")
     }
 
     func togglePlowLivePreview() {
         Cfg.plowLivePreview.toggle()
         plowPreviewPill?.isSelectedState = Cfg.plowLivePreview
+        SnowIPC.broadcastConfig()
     }
 
     func toggleSantaWithReindeer() {
         Cfg.santaWithReindeer.toggle()
         santaPill?.isSelectedState = Cfg.santaWithReindeer
+        SnowIPC.broadcastConfig()
     }
 
     func toggleChristmasTrees() {
         Cfg.christmasTreesEnabled.toggle()
         treeSwitch?.isOn = Cfg.christmasTreesEnabled
         for sc in allScenes { sc.setChristmasTrees(Cfg.christmasTreesEnabled, placement: Cfg.christmasTreePlacement) }
+        SnowIPC.broadcastConfig()
     }
 
     func selectChristmasTreePlacement(_ idx: Int) {
@@ -1734,6 +1881,7 @@ import SpriteKit
             pill.isSelectedState = (i == Cfg.christmasTreePlacement)
         }
         for sc in allScenes { sc.setChristmasTrees(Cfg.christmasTreesEnabled, placement: Cfg.christmasTreePlacement) }
+        SnowIPC.broadcastConfig()
     }
 
     func refreshBuddyUI() {
@@ -1755,12 +1903,14 @@ import SpriteKit
         }
         for esc in extraScenes { esc.syncBuddiesToCfg() }
         refreshBuddyUI()
+        SnowIPC.broadcastConfig()
     }
 
     func toggleDockBuddy() {
         Cfg.dockBuddyEnabled.toggle()
         for sc in allScenes { sc.setDockBuddyEnabled(Cfg.dockBuddyEnabled) }
         refreshBuddyUI()
+        SnowIPC.broadcastConfig()
     }
 
     private func activateApp() {
@@ -1806,6 +1956,7 @@ import SpriteKit
         Cfg.garlandsEnabled.toggle()
         garlandSwitch?.isOn = Cfg.garlandsEnabled
         for sc in allScenes { sc.rebuildGarlands() }
+        SnowIPC.broadcastConfig()
     }
 
     func selectGarlandPreset(_ idx: Int) {
@@ -1816,12 +1967,14 @@ import SpriteKit
         }
         for (i, pill) in presetPills.enumerated() { pill.isSelectedState = (i == idx) }
         for sc in allScenes { sc.rebuildGarlands() }
+        SnowIPC.broadcastConfig()
     }
 
     func toggleSnowOnWindows() {
         let next = !Cfg.snowOnWindows
         for sc in allScenes { sc.setSnowOnWindows(next) }
         winToggle?.isOn = next
+        SnowIPC.broadcastConfig()
     }
 
     func toggleSnowOnDock() {
@@ -1829,58 +1982,68 @@ import SpriteKit
         for sc in allScenes { sc.setSnowOnDock(next) }
         dockToggle?.isOn = next
         refreshSettingsView()
+        SnowIPC.broadcastConfig()
     }
 
     func toggleAutoClear() {
         Cfg.autoClear.toggle()
         plowToggle?.isOn = Cfg.autoClear
+        SnowIPC.broadcastConfig()
     }
 
     func toggleSnowballs() {
         Cfg.snowballsEnabled.toggle()
         ballsToggle?.isOn = Cfg.snowballsEnabled
+        SnowIPC.broadcastConfig()
     }
 
     func buildSnowmanNow() {
         guard !scene.isPaused else { return }
         for sc in allScenes { sc.buildRandomSnowman() }
         refreshStatsLabels()
+        SnowIPC.broadcastConfig(action: "snowman")
     }
 
     func shakeItOffNow() {
         guard !scene.isPaused else { return }
         for sc in allScenes { sc.shakeItOff() }
+        SnowIPC.broadcastConfig(action: "shake")
     }
 
     func snowBurstNow() {
         guard !scene.isPaused else { return }
         for sc in allScenes { sc.snowBurst() }
+        SnowIPC.broadcastConfig(action: "burst")
     }
 
     func selectSweepInterval(_ idx: Int) {
         guard sweepOptions.indices.contains(idx) else { return }
         Cfg.sweepInterval = CGFloat(sweepOptions[idx] * 60)
         for (i, pill) in sweepIntervalPills.enumerated() { pill.isSelectedState = (i == idx) }
+        SnowIPC.broadcastConfig()
     }
 
     func selectReindeerInterval(_ idx: Int) {
         guard reindeerOptions.indices.contains(idx) else { return }
         Cfg.reindeerInterval = CGFloat(reindeerOptions[idx] * 60)
         for (i, pill) in deerIntervalPills.enumerated() { pill.isSelectedState = (i == idx) }
+        SnowIPC.broadcastConfig()
     }
 
     func toggleShowOverFullscreen() {
         Cfg.showOverFullscreen.toggle()
         fullscreenSwitch?.isOn = Cfg.showOverFullscreen
         handleFullscreenState(scene.hasFullscreenApp)
+        SnowIPC.broadcastConfig()
     }
 
     func toggleSaveBattery() {
         Cfg.saveBattery.toggle()
         batteryPill?.isSelectedState = Cfg.saveBattery
         for w in allWindows {
-            (w.contentView as? SKView)?.preferredFramesPerSecond = targetFrameRate()
+            (w.contentView as? SKView)?.preferredFramesPerSecond = targetFrameRate(for: Cfg.activeScreen)
         }
+        SnowIPC.broadcastConfig()
     }
 
     @objc func quitApp() {
@@ -1918,6 +2081,7 @@ import SpriteKit
             for w in allWindows { (w.contentView as? SKView)?.isPaused = false }
             refreshStatusTitle()
             refreshSettingsView()
+            SnowIPC.broadcastConfig(action: "pause")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
                 guard let self = self,
                       self.pauseGeneration == generation,
@@ -1946,6 +2110,7 @@ import SpriteKit
             }
             refreshStatusTitle()
             refreshSettingsView()
+            SnowIPC.broadcastConfig(action: "resume")
         }
     }
 
@@ -1953,21 +2118,25 @@ import SpriteKit
         guard !scene.isPaused else { return }
         for sc in allScenes where !sc.cleanupActive { sc.startCleanup(force: true) }
         refreshStatsLabels()
+        SnowIPC.broadcastConfig(action: "sweep")
     }
 
     @objc func flyNow() {
         guard !scene.isPaused else { return }
         for sc in allScenes { sc.startReindeer() }
+        SnowIPC.broadcastConfig(action: "fly")
     }
 
     @objc func summonSantaNow() {
         guard !scene.isPaused else { return }
         for sc in allScenes { sc.startReindeer(forceWithSanta: true) }
+        SnowIPC.broadcastConfig(action: "santa")
     }
 
     @objc func toggleJingle() {
         Cfg.jingle.toggle()
         jinglePill?.isSelectedState = Cfg.jingle
+        SnowIPC.broadcastConfig()
     }
 
     @objc func selectTargetScreen(_ sender: NSMenuItem) {

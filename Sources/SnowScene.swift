@@ -350,9 +350,9 @@ final class SnowScene: SKScene {
         for p in piles.values { p.clear() }
         dockPile?.clear()
         ground?.clear()
-        for p in piles.values { p.redraw() }
-        dockPile?.redraw()
-        ground?.redraw()
+        for p in piles.values { p.redraw(force: activeBall?.pile === p) }
+        dockPile?.redraw(force: activeBall?.pile === dockPile)
+        ground?.redraw(force: activeBall?.pile === ground)
     }
 
     // MARK: Flake pool
@@ -720,12 +720,6 @@ final class SnowScene: SKScene {
     }
 
     override func mouseUp(with event: NSEvent) {
-        if draggedTree == nil && draggedBuddy == nil && dragBall == nil {
-            for peer in allPeerScenes where peer.draggedTree != nil || peer.draggedBuddy != nil || peer.dragBall != nil {
-                peer.releaseActiveDrag()
-                return
-            }
-        }
         releaseActiveDrag()
     }
 
@@ -823,6 +817,10 @@ final class SnowScene: SKScene {
     }
 
     func stepDrag(_ b: Snowball, _ dt: CGFloat) {
+        if (NSEvent.pressedMouseButtons & 1) == 0 {
+            releaseActiveDrag()
+            return
+        }
         dragTarget = self.localMouse
         if checkCrossScreenSnowballDrag() { return }
         let target = CGPoint(x: dragTarget.x + dragOffset.x, y: dragTarget.y + dragOffset.y)
@@ -1317,6 +1315,20 @@ final class SnowScene: SKScene {
         }
     }
 
+    private static var sharedWindowInfoCache: [[String: Any]]?
+    private static var sharedWindowInfoTime: TimeInterval = 0
+
+    static func cachedWindowListInfo() -> [[String: Any]]? {
+        let now = CACurrentMediaTime()
+        if let cached = sharedWindowInfoCache, now - sharedWindowInfoTime < 0.065 {
+            return cached
+        }
+        let fresh = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        sharedWindowInfoCache = fresh
+        sharedWindowInfoTime = now
+        return fresh
+    }
+
     // Read all window frames (macOS origin is top-left, SpriteKit is bottom-left, so flip y)
     func pollWindows(dt: CGFloat) {
         // Display bounds in the same top-left global coordinates CGWindowBounds uses,
@@ -1338,7 +1350,7 @@ final class SnowScene: SKScene {
         if runningAppCache.count > 96 {
             runningAppCache = runningAppCache.filter { !$0.value.isTerminated }
         }
-        if let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+        if let info = Self.cachedWindowListInfo() {
             // 先检查主屏顶部菜单栏与程序坞层是否处于显示状态（原生全屏空间下无 Dock 窗口，菜单栏也会在刘海下隐退或收起，可精准区分全屏应用与桌面）
             for w in info {
                 guard let layerN = w[kCGWindowLayer as String] as? NSNumber,
@@ -1535,9 +1547,11 @@ final class SnowScene: SKScene {
         frontOccluders = newOccluders
         orderRawIdx = newRawIdx
 
-        // 鼠标靠近底部程序坞时加密轮询（~11Hz），让 Dock 放大时圣诞树与积雪丝滑跟随
+        // 仅当鼠标确实位于当前屏幕底部 0~150pt 区域内时才加密轮询（防止多屏负坐标持续触发 11Hz 轮询）
         dockAcc += dt
-        let dockPollInterval: CGFloat = self.localMouse.y < 150 ? 0.09 : 0.45
+        let lm = self.localMouse
+        let nearLocalBottom = lm.y >= -8 && lm.y < 150 && lm.x >= -20 && lm.x <= size.width + 20
+        let dockPollInterval: CGFloat = nearLocalBottom ? 0.12 : 0.85
         if dockAcc >= dockPollInterval {
             dockAcc = 0
             if Cfg.snowOnDock || Cfg.christmasTreesEnabled || Cfg.dockBuddyEnabled { updateDock() }
@@ -1545,9 +1559,9 @@ final class SnowScene: SKScene {
 
         computeOcclusion()
         syncWindowGarlands()
-        for p in piles.values { p.redraw() }
-        dockPile?.redraw()
-        ground?.redraw()
+        for p in piles.values { p.redraw(force: activeBall?.pile === p) }
+        dockPile?.redraw(force: activeBall?.pile === dockPile)
+        ground?.redraw(force: activeBall?.pile === ground)
     }
 
     func updateDock() {
@@ -1862,13 +1876,10 @@ final class SnowScene: SKScene {
                 } }
                 // Finally the bottom of the screen (outside Dock)
                 if !gone, let g = ground, canLand(on: g), let c = g.col(at: p.x), p.y < g.surface(c) {
-                    if f.isClump && p.y < 6 && peerSceneBelow(localX: p.x) != nil && Bool.random() {
+                    if f.isClump && p.y < 6 && screenBelow(localX: p.x) != nil && Bool.random() {
                         portalFlakeOrClumpBelow(f, atLocalX: p.x)
-                    } else {
-                        if deposit && !g.occ[c] { g.add(at: c, amount: f.isClump ? 2.2 : f.size * 0.32) }
-                        if !f.isClump && Bool.random() {
-                            portalFlakeOrClumpBelow(f, atLocalX: p.x)
-                        }
+                    } else if deposit && !g.occ[c] {
+                        g.add(at: c, amount: f.isClump ? 2.2 : f.size * 0.32)
                     }
                     if !f.isClump { Stats.shared.addFlakeLanded() }
                     gone = true

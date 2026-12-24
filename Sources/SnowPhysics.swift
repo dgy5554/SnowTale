@@ -229,6 +229,7 @@ let layers: [Layer] = [
     let shade = SKShapeNode()
     let rim = SKShapeNode()      // warm golden light catching the top edge of the snow
     var dirty = false
+    private var lastRedrawTime: TimeInterval = 0
 
     init(minX: CGFloat, topY: CGFloat, width: CGFloat, maxH: CGFloat, parent: SKNode) {
         self.minX = minX
@@ -361,8 +362,13 @@ let layers: [Layer] = [
         dirty = true
     }
 
-    func redraw() {
+    func redraw(force: Bool = true) {
         guard dirty else { return }
+        let now = CACurrentMediaTime()
+        if !force && (now - lastRedrawTime) < 0.055 {
+            return
+        }
+        lastRedrawTime = now
         dirty = relax()
         if total < 0.5 {
             body.path = nil

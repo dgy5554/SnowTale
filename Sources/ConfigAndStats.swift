@@ -13,7 +13,7 @@ enum Cfg {
 
     static let colW: CGFloat = 3             // 积雪高度图每一列的宽度（像素）
     static let gravity: CGFloat = 900        // 雪滑落时的重力
-    static var pollInterval: Double { saveBattery ? 1.0 / 15.0 : 1.0 / 30.0 }
+    static var pollInterval: Double { saveBattery ? 1.0 / 8.0 : 1.0 / 14.0 }
     static let maxClumps = 900               // 同时存在的下落雪团上限
     static let dockPad: CGFloat = 10         // 图标区域两侧延伸至 Dock 顶面圆角边缘
     static let dockTopOffset: CGFloat = -1   // 雪浮在程序坞上方就调小，陷进程序坞里就调大
@@ -67,6 +67,10 @@ enum Cfg {
         saveBattery ? min(targetFlakes, 140) : targetFlakes
     }
 
+    static var isWorkerProcess = false
+    static var workerScreenName: String = ""
+    static var parentPID: Int32 = 0
+
     static var selectedScreenName: String {
         get { UserDefaults.standard.string(forKey: "snowtale.screenMode") ?? "__ALL__" }
         set { UserDefaults.standard.set(newValue, forKey: "snowtale.screenMode") }
@@ -75,6 +79,12 @@ enum Cfg {
     static var targetScreens: [NSScreen] {
         let all = NSScreen.screens
         guard !all.isEmpty else { return [NSScreen.main!] }
+        if isWorkerProcess {
+            if let match = all.first(where: { $0.localizedName == workerScreenName }) {
+                return [match]
+            }
+            return [all.last!]
+        }
         let mode = selectedScreenName
         if mode == "__ALL__" || mode.isEmpty {
             return all

@@ -1,91 +1,130 @@
 import Cocoa
 import SpriteKit
 
+@MainActor enum SnowIPC {
+    static let portalChannel = Notification.Name("com.snowtale.desktop.portal.v2")
+    static let configChannel = Notification.Name("com.snowtale.desktop.config.v2")
+    private static var lastFlakePortalTime: TimeInterval = 0
+
+    static func postPortal(_ payload: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        DistributedNotificationCenter.default().postNotificationName(
+            portalChannel,
+            object: json,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+
+    static func broadcastConfig(action: String = "sync", extra: [String: Any] = [:]) {
+        guard !Cfg.isWorkerProcess else { return }
+        var dict: [String: Any] = [
+            "action": action,
+            "targetFlakes": Cfg.targetFlakes,
+            "flakeSizeScale": Double(Cfg.flakeSizeScale),
+            "windBias": Double(Cfg.windBias),
+            "driftDepth": Double(Cfg.driftDepth),
+            "snowOnWindows": Cfg.snowOnWindows,
+            "snowOnDock": Cfg.snowOnDock,
+            "dockHoverDropSnow": Cfg.dockHoverDropSnow,
+            "autoClear": Cfg.autoClear,
+            "snowballsEnabled": Cfg.snowballsEnabled,
+            "dockBuddyEnabled": Cfg.dockBuddyEnabled,
+            "buddyCounts": Cfg.buddyCounts,
+            "plowStyle": Cfg.plowStyle,
+            "plowSpeedScale": Double(Cfg.plowSpeedScale),
+            "plowLivePreview": Cfg.plowLivePreview,
+            "sweepInterval": Double(Cfg.sweepInterval),
+            "garlandsEnabled": Cfg.garlandsEnabled,
+            "garlandPreset": Cfg.garlandPreset,
+            "garlandTwinkle": Double(Cfg.garlandTwinkle),
+            "christmasTreesEnabled": Cfg.christmasTreesEnabled,
+            "christmasTreePlacement": Cfg.christmasTreePlacement,
+            "showOverFullscreen": Cfg.showOverFullscreen,
+            "saveBattery": Cfg.saveBattery,
+            "reindeerInterval": Double(Cfg.reindeerInterval),
+            "jingle": Cfg.jingle,
+            "santaWithReindeer": Cfg.santaWithReindeer
+        ]
+        for (k, v) in extra { dict[k] = v }
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let json = String(data: data, encoding: .utf8) else { return }
+        DistributedNotificationCenter.default().postNotificationName(
+            configChannel,
+            object: json,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+
+    static func allowRateLimitedFlakePortal() -> Bool {
+        let now = CACurrentMediaTime()
+        if now - lastFlakePortalTime < 0.045 { return false } // max ~22 cross-screen clumps/flakes per sec
+        lastFlakePortalTime = now
+        return true
+    }
+}
+
 extension SnowScene {
-    var allPeerScenes: [SnowScene] {
-        guard let del = NSApp.delegate as? AppDelegate else { return [] }
-        return del.allScenes.filter { $0 !== self }
+    /// Active screens currently participating in dual-screen snow
+    var activeClusterScreens: [NSScreen] {
+        if Cfg.isWorkerProcess { return NSScreen.screens }
+        return Cfg.targetScreens
     }
 
-    func globalPoint(fromLocal pt: CGPoint) -> CGPoint {
-        let f = hostScreen.frame
-        return CGPoint(x: f.minX + pt.x, y: f.minY + pt.y)
-    }
-
-    func localPoint(fromGlobal gpt: CGPoint) -> CGPoint {
-        let f = hostScreen.frame
-        return CGPoint(x: gpt.x - f.minX, y: gpt.y - f.minY)
-    }
-
-    /// Find the scene whose screen contains a global Cocoa point
-    func peerSceneContaining(globalPoint gpt: CGPoint) -> SnowScene? {
-        for peer in allPeerScenes {
-            if peer.hostScreen.frame.contains(gpt) {
-                return peer
-            }
+    func otherScreenContaining(globalPoint gpt: CGPoint) -> NSScreen? {
+        let myName = hostScreen.localizedName
+        for scr in activeClusterScreens where scr.localizedName != myName {
+            if scr.frame.contains(gpt) { return scr }
         }
         return nil
     }
 
-    /// Find a screen directly above this screen at the given local X
-    func peerSceneAbove(localX: CGFloat) -> (scene: SnowScene, peerLocalX: CGFloat)? {
+    func screenAbove(localX: CGFloat) -> (screen: NSScreen, targetLocalX: CGFloat)? {
         let myF = hostScreen.frame
-        let probe = CGPoint(x: myF.minX + localX, y: myF.maxY + 12)
-        if let peer = peerSceneContaining(globalPoint: probe) {
-            return (peer, probe.x - peer.hostScreen.frame.minX)
+        let probe = CGPoint(x: myF.minX + localX, y: myF.maxY + 14)
+        if let scr = otherScreenContaining(globalPoint: probe) {
+            return (scr, probe.x - scr.frame.minX)
         }
         return nil
     }
 
-    /// Find a screen directly below this screen at the given local X
-    func peerSceneBelow(localX: CGFloat) -> (scene: SnowScene, peerLocalX: CGFloat)? {
+    func screenBelow(localX: CGFloat) -> (screen: NSScreen, targetLocalX: CGFloat)? {
         let myF = hostScreen.frame
-        let probe = CGPoint(x: myF.minX + localX, y: myF.minY - 12)
-        if let peer = peerSceneContaining(globalPoint: probe) {
-            return (peer, probe.x - peer.hostScreen.frame.minX)
+        let probe = CGPoint(x: myF.minX + localX, y: myF.minY - 14)
+        if let scr = otherScreenContaining(globalPoint: probe) {
+            return (scr, probe.x - scr.frame.minX)
         }
         return nil
     }
 
-    // MARK: - 1. Cross-Screen Mouse Drag Handoff (Buddy & Snowball / Snowman)
+    // MARK: - Outgoing Cross-Screen Drag & Physics Portal
 
     func checkCrossScreenBuddyDrag() -> Bool {
         guard let b = draggedBuddy else { return false }
         let gMouse = NSEvent.mouseLocation
         guard !hostScreen.frame.contains(gMouse),
-              let peer = peerSceneContaining(globalPoint: gMouse) else { return false }
+              let targetScr = otherScreenContaining(globalPoint: gMouse) else { return false }
 
-        // Remove from current scene
         draggedBuddy = nil
         removeParachute(b, floatAway: false)
         if let ln = b.ladderNode { ln.removeFromParent(); b.ladderNode = nil }
         b.root.removeAllActions()
         b.root.removeFromParent()
-        if let idx = buddies.firstIndex(where: { $0 === b }) {
-            buddies.remove(at: idx)
-        }
-
-        // Spawn identical buddy in peer scene attached to live mouse drag
-        let pLocal = peer.localPoint(fromGlobal: gMouse)
-        let nb = peer.spawnSingleBuddy(kind: b.kind, nth: 0, animatePop: false)
-        nb.prefersDock = false
-        nb.windowPile = nil
-        nb.wallSide = 0
-        nb.falling = false
-        nb.dir = b.dir
-        nb.root.xScale = b.dir
-        nb.x = pLocal.x + buddyDragOffset.x
-        nb.y = pLocal.y + buddyDragOffset.y
-        nb.root.position = CGPoint(x: nb.x, y: nb.y)
-        nb.jellyWobbleT = 0.45
-
-        peer.draggedBuddy = nb
-        peer.buddyDownPos = CGPoint(x: -9999, y: -9999) // ensure release counts as drag, not tap
-        peer.buddyDragOffset = buddyDragOffset
-        peer.buddyDragTarget = pLocal
-        peer.buddyDragVel = buddyDragVel
-        peer.updateMouseCapture()
+        if let idx = buddies.firstIndex(where: { $0 === b }) { buddies.remove(at: idx) }
         updateMouseCapture()
+
+        SnowIPC.postPortal([
+            "type": "dragBuddy",
+            "targetScreen": targetScr.localizedName,
+            "kind": b.kind.rawValue,
+            "dir": Double(b.dir),
+            "offX": Double(buddyDragOffset.x),
+            "offY": Double(buddyDragOffset.y),
+            "vx": Double(buddyDragVel.dx),
+            "vy": Double(buddyDragVel.dy)
+        ])
         return true
     }
 
@@ -93,202 +132,269 @@ extension SnowScene {
         guard let b = dragBall else { return false }
         let gMouse = NSEvent.mouseLocation
         guard !hostScreen.frame.contains(gMouse),
-              let peer = peerSceneContaining(globalPoint: gMouse),
-              let bt = peer.ballTex, let st = peer.speckTex else { return false }
+              let targetScr = otherScreenContaining(globalPoint: gMouse) else { return false }
 
         let oldStack = stack(from: base(of: b))
         let hadSnowman = oldStack.count >= 3 && oldStack.last?.decor != nil
-        let radii = oldStack.map { $0.r }
+        let radii = oldStack.map { Double($0.r) }
 
         dragBall = nil
         removeDecor(stackOf: b)
         for part in oldStack {
             part.node.removeFromParent()
-            if let idx = balls.firstIndex(where: { $0 === part }) {
-                balls.remove(at: idx)
-            }
+            if let idx = balls.firstIndex(where: { $0 === part }) { balls.remove(at: idx) }
         }
-
-        let pLocal = peer.localPoint(fromGlobal: gMouse)
-        var newStack: [Snowball] = []
-        for (idx, r) in radii.enumerated() {
-            let nb = Snowball(body: bt, specks: st)
-            nb.r = r
-            nb.x = pLocal.x + dragOffset.x
-            if idx == 0 {
-                nb.y = pLocal.y + dragOffset.y
-                nb.dragging = true
-            } else {
-                let prev = newStack[idx - 1]
-                nb.below = prev
-                nb.y = prev.y + prev.r + r * 0.82
-            }
-            nb.node.zPosition = 8.0 + CGFloat(idx) * 0.3
-            nb.layout()
-            peer.world.addChild(nb.node)
-            peer.balls.append(nb)
-            newStack.append(nb)
-        }
-        if hadSnowman && newStack.count == 3 {
-            peer.makeSnowman(newStack)
-        }
-
-        peer.dragBall = newStack.first
-        peer.dragOffset = dragOffset
-        peer.dragTarget = pLocal
-        peer.dragVel = dragVel
-        peer.updateMouseCapture()
         updateMouseCapture()
+
+        SnowIPC.postPortal([
+            "type": "dragBall",
+            "targetScreen": targetScr.localizedName,
+            "radii": radii,
+            "snowman": hadSnowman,
+            "offX": Double(dragOffset.x),
+            "offY": Double(dragOffset.y),
+            "vx": Double(dragVel.dx),
+            "vy": Double(dragVel.dy)
+        ])
         return true
     }
 
-    // MARK: - 2. Cross-Screen Freefall & Upward Throw Portal (Buddy & Snowball / Snowman)
-
     func tryPortalBuddyUpward(_ b: SnowBuddy) -> Bool {
         guard b.vy > 40, b.y > size.height - 46,
-              let (peer, px) = peerSceneAbove(localX: b.x) else { return false }
-        transferFlyingBuddy(b, to: peer, x: px, y: 26, vx: b.vx, vy: max(180, b.vy), keepParachute: false)
+              let (scr, tx) = screenAbove(localX: b.x) else { return false }
+        removeBuddyForPortal(b)
+        SnowIPC.postPortal([
+            "type": "flyBuddy",
+            "targetScreen": scr.localizedName,
+            "kind": b.kind.rawValue,
+            "dir": Double(b.dir),
+            "x": Double(tx),
+            "y": 28.0,
+            "vx": Double(b.vx),
+            "vy": Double(max(180, b.vy)),
+            "parachute": false
+        ])
         return true
     }
 
     func tryPortalBuddyDownward(_ b: SnowBuddy) -> Bool {
         guard b.vy < -160,
-              let (peer, px) = peerSceneBelow(localX: b.x) else { return false }
-        transferFlyingBuddy(b, to: peer, x: px, y: peer.size.height - 24, vx: b.vx, vy: b.vy, keepParachute: b.hasParachute)
+              let (scr, tx) = screenBelow(localX: b.x) else { return false }
+        let keepP = b.hasParachute
+        removeBuddyForPortal(b)
+        SnowIPC.postPortal([
+            "type": "flyBuddy",
+            "targetScreen": scr.localizedName,
+            "kind": b.kind.rawValue,
+            "dir": Double(b.dir),
+            "x": Double(tx),
+            "y": Double(scr.frame.height - 26),
+            "vx": Double(b.vx),
+            "vy": Double(b.vy),
+            "parachute": keepP
+        ])
         return true
     }
 
-    private func transferFlyingBuddy(_ b: SnowBuddy, to peer: SnowScene, x: CGFloat, y: CGFloat, vx: CGFloat, vy: CGFloat, keepParachute: Bool) {
+    private func removeBuddyForPortal(_ b: SnowBuddy) {
         removeParachute(b, floatAway: false)
         if let ln = b.ladderNode { ln.removeFromParent(); b.ladderNode = nil }
         b.root.removeAllActions()
         b.root.removeFromParent()
-        if let idx = buddies.firstIndex(where: { $0 === b }) {
-            buddies.remove(at: idx)
-        }
-
-        let nb = peer.spawnSingleBuddy(kind: b.kind, nth: 0, animatePop: false)
-        nb.prefersDock = false
-        nb.windowPile = nil
-        nb.wallSide = 0
-        nb.falling = true
-        nb.dir = b.dir
-        nb.root.xScale = b.dir
-        nb.x = max(20, min(peer.size.width - 20, x))
-        nb.y = y
-        nb.vx = vx
-        nb.vy = vy
-        nb.jellyWobbleT = 0.45
-        if keepParachute {
-            nb.hasParachute = true
-            let pn = peer.makeParachuteNode()
-            nb.root.addChild(pn)
-            nb.parachuteNode = pn
-        }
-        nb.root.position = CGPoint(x: nb.x, y: nb.y)
+        if let idx = buddies.firstIndex(where: { $0 === b }) { buddies.remove(at: idx) }
     }
 
     func tryPortalSnowball(_ b: Snowball) -> Bool {
         guard b.below == nil else { return false }
-        // Upward throw into upper monitor
         if b.vel.dy > 40 && b.y + b.r > size.height - 8,
-           let (peer, px) = peerSceneAbove(localX: b.x) {
-            transferFallingSnowballStack(b, to: peer, x: px, y: b.r + 14, vel: b.vel)
+           let (scr, tx) = screenAbove(localX: b.x) {
+            sendFallingSnowballOverIPC(b, to: scr, x: tx, y: b.r + 14)
             return true
         }
-        // Downward plunge into lower monitor when reaching the bottom seam
         if b.vel.dy < -180 && (b.y - b.r) <= 22,
-           let (peer, px) = peerSceneBelow(localX: b.x) {
-            transferFallingSnowballStack(b, to: peer, x: px, y: peer.size.height - b.r - 10, vel: b.vel)
+           let (scr, tx) = screenBelow(localX: b.x) {
+            sendFallingSnowballOverIPC(b, to: scr, x: tx, y: scr.frame.height - b.r - 12)
             return true
         }
         return false
     }
 
-    private func transferFallingSnowballStack(_ b: Snowball, to peer: SnowScene, x: CGFloat, y: CGFloat, vel: CGVector) {
-        guard let bt = peer.ballTex, let st = peer.speckTex else { return }
+    private func sendFallingSnowballOverIPC(_ b: Snowball, to scr: NSScreen, x: CGFloat, y: CGFloat) {
         let oldStack = stack(from: b)
         let hadSnowman = oldStack.count >= 3 && oldStack.last?.decor != nil
-        let radii = oldStack.map { $0.r }
+        let radii = oldStack.map { Double($0.r) }
         let burst = b.burstOnLand
-
+        let vel = b.vel
         removeDecor(stackOf: b)
-        for part in oldStack {
-            part.markedForRemoval = true
-        }
+        for part in oldStack { part.markedForRemoval = true }
 
-        var newStack: [Snowball] = []
-        let clampedX = max(20, min(peer.size.width - 20, x))
-        for (idx, r) in radii.enumerated() {
-            let nb = Snowball(body: bt, specks: st)
-            nb.r = r
-            nb.x = clampedX
-            if idx == 0 {
-                nb.y = y
-                nb.falling = true
-                nb.vel = vel
-                nb.burstOnLand = burst
-                nb.dropStartY = y
-            } else {
-                let prev = newStack[idx - 1]
-                nb.below = prev
-                nb.y = prev.y + prev.r + r * 0.82
-            }
-            nb.node.zPosition = 6.5 + CGFloat(idx) * 0.3
-            nb.layout()
-            peer.world.addChild(nb.node)
-            peer.balls.append(nb)
-            newStack.append(nb)
-        }
-        if hadSnowman && newStack.count == 3 {
-            peer.makeSnowman(newStack)
-        }
+        SnowIPC.postPortal([
+            "type": "flyBall",
+            "targetScreen": scr.localizedName,
+            "radii": radii,
+            "snowman": hadSnowman,
+            "burst": burst,
+            "x": Double(x),
+            "y": Double(y),
+            "vx": Double(vel.dx),
+            "vy": Double(vel.dy)
+        ])
     }
-
-    // MARK: - 3. Cross-Screen Falling Flakes & Plow Clump Waterfall
 
     func portalFlakeOrClumpBelow(_ f: Flake, atLocalX lx: CGFloat) {
-        guard let (peer, px) = peerSceneBelow(localX: lx),
-              !peer.hasFullscreenApp, peer.snowfallEnabled else { return }
-        guard px >= -20 && px <= peer.size.width + 20 else { return }
-
-        if f.isClump {
-            if peer.flakes.count < Cfg.maxClumps + Cfg.targetFlakes {
-                peer.spawnClump(
-                    at: CGPoint(x: px, y: peer.size.height + 6),
-                    vel: CGVector(dx: f.vel.dx, dy: min(-60, f.vel.dy * 0.65)),
-                    sourceID: -9,
-                    canSettle: true,
-                    settleBelowY: peer.size.height + 20,
-                    discardOnLanding: f.discardOnLanding
-                )
-            }
-        } else if peer.flakes.filter({ !$0.isClump }).count < Int(Double(Cfg.effectiveTargetFlakes) * 1.18) {
-            peer.spawnPortalFlake(from: f, x: px)
-        }
+        guard f.isClump, SnowIPC.allowRateLimitedFlakePortal(),
+              let (scr, tx) = screenBelow(localX: lx) else { return }
+        guard tx >= 0 && tx <= scr.frame.width else { return }
+        SnowIPC.postPortal([
+            "type": "clump",
+            "targetScreen": scr.localizedName,
+            "x": Double(tx),
+            "vx": Double(f.vel.dx),
+            "vy": Double(min(-70, f.vel.dy * 0.65))
+        ])
     }
 
-    func spawnPortalFlake(from src: Flake, x: CGFloat) {
-        let nf = obtain()
-        nf.isClump = false
-        nf.canSettle = false
-        nf.settleBelowY = .greatestFiniteMagnitude
-        nf.discardOnLanding = false
-        nf.inFront = src.inFront
-        nf.size = src.size
-        nf.vel = src.vel
-        nf.swayAmp = src.swayAmp
-        nf.swayFreq = src.swayFreq
-        nf.phase = src.phase
-        nf.windFactor = src.windFactor
-        nf.sparkle = src.sparkle
-        nf.node.texture = nf.sparkle ? sparkleTex : tex
-        nf.node.zRotation = src.node.zRotation
-        nf.baseAlpha = src.baseAlpha
-        nf.baseVisualSize = src.baseVisualSize
-        nf.node.zPosition = src.node.zPosition
-        let sy = size.height + 6
-        nf.node.position = CGPoint(x: x, y: sy)
-        applyVerticalFade(to: nf, atY: sy)
+    // MARK: - Incoming Cross-Screen Portal Receiver
+
+    func handleIncomingPortal(_ msg: [String: Any]) {
+        guard let target = msg["targetScreen"] as? String,
+              target == hostScreen.localizedName,
+              let type = msg["type"] as? String else { return }
+
+        switch type {
+        case "dragBuddy":
+            guard let kindRaw = msg["kind"] as? Int,
+                  let kind = BuddyKind(rawValue: kindRaw) else { return }
+            let m = self.localMouse
+            let offX = CGFloat((msg["offX"] as? Double) ?? 0)
+            let offY = CGFloat((msg["offY"] as? Double) ?? 0)
+            let nb = spawnSingleBuddy(kind: kind, nth: 0, animatePop: false)
+            nb.prefersDock = false
+            nb.windowPile = nil
+            nb.wallSide = 0
+            nb.falling = false
+            nb.dir = CGFloat((msg["dir"] as? Double) ?? 1)
+            nb.root.xScale = nb.dir
+            nb.x = m.x + offX
+            nb.y = m.y + offY
+            nb.root.position = CGPoint(x: nb.x, y: nb.y)
+            nb.jellyWobbleT = 0.45
+            draggedBuddy = nb
+            buddyDownPos = CGPoint(x: -9999, y: -9999)
+            buddyDragOffset = CGPoint(x: offX, y: offY)
+            buddyDragTarget = m
+            buddyDragVel = CGVector(dx: (msg["vx"] as? Double) ?? 0, dy: (msg["vy"] as? Double) ?? 0)
+            updateMouseCapture()
+
+        case "flyBuddy":
+            guard let kindRaw = msg["kind"] as? Int,
+                  let kind = BuddyKind(rawValue: kindRaw) else { return }
+            let nb = spawnSingleBuddy(kind: kind, nth: 0, animatePop: false)
+            nb.prefersDock = false
+            nb.windowPile = nil
+            nb.wallSide = 0
+            nb.falling = true
+            nb.dir = CGFloat((msg["dir"] as? Double) ?? 1)
+            nb.root.xScale = nb.dir
+            nb.x = max(20, min(size.width - 20, CGFloat((msg["x"] as? Double) ?? 100)))
+            nb.y = CGFloat((msg["y"] as? Double) ?? 30)
+            nb.vx = CGFloat((msg["vx"] as? Double) ?? 0)
+            nb.vy = CGFloat((msg["vy"] as? Double) ?? -120)
+            nb.jellyWobbleT = 0.45
+            if (msg["parachute"] as? Bool) == true {
+                nb.hasParachute = true
+                let pn = makeParachuteNode()
+                nb.root.addChild(pn)
+                nb.parachuteNode = pn
+            }
+            nb.root.position = CGPoint(x: nb.x, y: nb.y)
+
+        case "dragBall":
+            guard let radii = msg["radii"] as? [Double], !radii.isEmpty,
+                  let bt = ballTex, let st = speckTex else { return }
+            let m = self.localMouse
+            let offX = CGFloat((msg["offX"] as? Double) ?? 0)
+            let offY = CGFloat((msg["offY"] as? Double) ?? 0)
+            var newStack: [Snowball] = []
+            for (idx, rVal) in radii.enumerated() {
+                let r = CGFloat(rVal)
+                let nb = Snowball(body: bt, specks: st)
+                nb.r = r
+                nb.x = m.x + offX
+                if idx == 0 {
+                    nb.y = m.y + offY
+                    nb.dragging = true
+                } else {
+                    let prev = newStack[idx - 1]
+                    nb.below = prev
+                    nb.y = prev.y + prev.r + r * 0.82
+                }
+                nb.node.zPosition = 8.0 + CGFloat(idx) * 0.3
+                nb.layout()
+                world.addChild(nb.node)
+                balls.append(nb)
+                newStack.append(nb)
+            }
+            if (msg["snowman"] as? Bool) == true && newStack.count == 3 {
+                makeSnowman(newStack)
+            }
+            dragBall = newStack.first
+            dragOffset = CGPoint(x: offX, y: offY)
+            dragTarget = m
+            dragVel = CGVector(dx: (msg["vx"] as? Double) ?? 0, dy: (msg["vy"] as? Double) ?? 0)
+            updateMouseCapture()
+
+        case "flyBall":
+            guard let radii = msg["radii"] as? [Double], !radii.isEmpty,
+                  let bt = ballTex, let st = speckTex else { return }
+            let clampedX = max(20, min(size.width - 20, CGFloat((msg["x"] as? Double) ?? 100)))
+            let startY = CGFloat((msg["y"] as? Double) ?? Double(size.height - 30))
+            let vel = CGVector(dx: (msg["vx"] as? Double) ?? 0, dy: (msg["vy"] as? Double) ?? -200)
+            let burst = (msg["burst"] as? Bool) ?? false
+            var newStack: [Snowball] = []
+            for (idx, rVal) in radii.enumerated() {
+                let r = CGFloat(rVal)
+                let nb = Snowball(body: bt, specks: st)
+                nb.r = r
+                nb.x = clampedX
+                if idx == 0 {
+                    nb.y = startY
+                    nb.falling = true
+                    nb.vel = vel
+                    nb.burstOnLand = burst
+                    nb.dropStartY = startY
+                } else {
+                    let prev = newStack[idx - 1]
+                    nb.below = prev
+                    nb.y = prev.y + prev.r + r * 0.82
+                }
+                nb.node.zPosition = 6.5 + CGFloat(idx) * 0.3
+                nb.layout()
+                world.addChild(nb.node)
+                balls.append(nb)
+                newStack.append(nb)
+            }
+            if (msg["snowman"] as? Bool) == true && newStack.count == 3 {
+                makeSnowman(newStack)
+            }
+
+        case "clump":
+            guard !hasFullscreenApp, snowfallEnabled else { break }
+            let cx = CGFloat((msg["x"] as? Double) ?? 100)
+            let vx = CGFloat((msg["vx"] as? Double) ?? 0)
+            let vy = CGFloat((msg["vy"] as? Double) ?? -120)
+            if flakes.count < Cfg.maxClumps + Cfg.targetFlakes {
+                spawnClump(
+                    at: CGPoint(x: cx, y: size.height + 6),
+                    vel: CGVector(dx: vx, dy: vy),
+                    sourceID: -9,
+                    canSettle: true,
+                    settleBelowY: size.height + 20
+                )
+            }
+
+        default:
+            break
+        }
     }
 }

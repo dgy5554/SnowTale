@@ -9,6 +9,7 @@ import AVFoundation
     private init() {}
 
     func play() {
+        guard !Cfg.isWorkerProcess else { return }
         let sampleRate = 44_100.0
         let length = 2.1
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1) else { return }
@@ -62,6 +63,7 @@ import AVFoundation
 
     /// 圣诞老人登场专属欢快钟琴与雪橇铃铛和弦音效
     func playSantaArrival() {
+        guard !Cfg.isWorkerProcess else { return }
         let sampleRate = 44100.0
         let duration = 2.4
         let frameCount = AVAudioFrameCount(sampleRate * duration)
