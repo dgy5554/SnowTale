@@ -88,6 +88,7 @@ extension SnowScene {
         b.root.removeAllActions()
         b.root.removeFromParent()
         if let idx = buddies.firstIndex(where: { $0 === b }) { buddies.remove(at: idx) }
+        buddiesAway = buddies.isEmpty
         updateMouseCapture()
 
         SnowIPC.postPortal([
@@ -171,12 +172,13 @@ extension SnowScene {
         return true
     }
 
-    private func removeBuddyForPortal(_ b: SnowBuddy) {
+    func removeBuddyForPortal(_ b: SnowBuddy) {
         removeParachute(b, floatAway: false)
         if let ln = b.ladderNode { ln.removeFromParent(); b.ladderNode = nil }
         b.root.removeAllActions()
         b.root.removeFromParent()
         if let idx = buddies.firstIndex(where: { $0 === b }) { buddies.remove(at: idx) }
+        buddiesAway = buddies.isEmpty
     }
 
     func tryPortalSnowball(_ b: Snowball) -> Bool {
@@ -369,7 +371,7 @@ extension SnowScene {
             }
 
         default:
-            break
+            handleLadderMessage(type, msg)
         }
     }
 }

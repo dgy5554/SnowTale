@@ -14,10 +14,11 @@ extension SnowScene {
                 b.root.removeFromParent()
             }
             buddies.removeAll()
+            buddiesAway = false
             draggedBuddy = nil
             return
         }
-        guard buddies.isEmpty else { return }
+        guard buddies.isEmpty, !buddiesAway else { return }
         if Cfg.buddyCounts.reduce(0, +) == 0 {
             Cfg.buddyCounts = Array(repeating: 1, count: BuddyKind.allCases.count)
         }
@@ -108,6 +109,7 @@ extension SnowScene {
 
     func setDockBuddyEnabled(_ on: Bool) {
         Cfg.dockBuddyEnabled = on
+        buddiesAway = false
         setupBuddiesIfNeeded()
     }
 
@@ -435,7 +437,7 @@ extension SnowScene {
 
     func buddyAt(_ m: CGPoint) -> SnowBuddy? {
         guard Cfg.dockBuddyEnabled else { return nil }
-        for b in buddies.reversed() where !b.root.isHidden {
+        for b in buddies.reversed() where !b.root.isHidden && b.climb?.handed != true {
             let cx = b.wallSide != 0 ? (b.wallSide < 0 ? b.x + 22 : b.x - 22) : b.x
             let cy = b.wallSide != 0 ? b.y : (b.y + 22)
             let dx = m.x - cx
@@ -981,6 +983,7 @@ extension SnowScene {
         b.ladderProgress = -1
         b.windowPile = nil
         b.falling = false
+        b.dropThrough = false
         b.vx = 0; b.vy = 0
         b.wallSide = side
         b.x = side < 0 ? 2 : size.width - 2
@@ -1044,6 +1047,8 @@ extension SnowScene {
                 b.body.xScale = 1.0
                 b.body.yScale = 1.0
             }
+
+            if stepClimber(b, dt) { continue }
 
             if b.ladderProgress >= 0 {
                 b.ladderProgress += dt / 1.35
@@ -1128,7 +1133,7 @@ extension SnowScene {
                 else if b.x > size.width - 16 { b.x = size.width - 16; b.vx = -abs(b.vx) * 0.45 }
 
                 // 从高处下落时展开圣诞降落伞缓缓飘落！
-                if !b.hasParachute && b.vy < -75 && b.y > surf.topY + 150 {
+                if !b.hasParachute && !b.dropThrough && b.vy < -75 && b.y > surf.topY + 150 {
                     b.hasParachute = true
                     let pn = makeParachuteNode()
                     b.root.addChild(pn)
@@ -1170,7 +1175,7 @@ extension SnowScene {
                         }
                         if landedY == nil {
                             let gTop = ground?.topY ?? 0
-                            if b.y <= gTop + 12 && b.vy < -200 && tryPortalBuddyDownward(b) {
+                            if b.dropThrough && b.y <= gTop + 12 && tryPortalBuddyDownward(b) {
                                 break
                             }
                             if b.y <= gTop {
@@ -1183,6 +1188,7 @@ extension SnowScene {
                     }
                 }
                 if let ly = landedY {
+                    b.dropThrough = false
                     b.y = ly
                     b.vx = 0; b.vy = 0
                     b.falling = false
@@ -1205,6 +1211,16 @@ extension SnowScene {
             }
 
             b.y = surf.topY
+            // 从梯子或空中落在活动范围外：自己走回去，不要瞬移
+            if surf.pile === ground, b.x < surf.minX - 6 || b.x > surf.maxX + 6 {
+                b.dir = b.x < surf.minX ? 1 : -1
+                b.x += b.dir * 95 * dt
+                b.body.position.y = abs(sin(t * 14)) * 3.0
+                b.body.zRotation = 0
+                b.root.xScale = b.dir
+                b.root.position = CGPoint(x: b.x, y: b.y)
+                continue
+            }
             b.x = max(surf.minX, min(surf.maxX, b.x))
 
             // 正在操控雪球大炮期间锁定姿态与朝向，防止反身对着自己

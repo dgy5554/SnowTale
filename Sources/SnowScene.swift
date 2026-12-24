@@ -215,6 +215,8 @@ final class SnowScene: SKScene {
         var cannonCooldown: CGFloat = 11.0
         var cannonActiveUntil: CGFloat = -10
         var lastShotT: CGFloat = -10
+        var climb: CrossClimb?    // 正在使用跨屏长梯
+        var dropThrough = false   // 被用户用力往下甩：允许穿过底边落到下方屏幕
 
         init(kind: BuddyKind, root: SKNode, body: SKNode, pawF: SKNode,
              x: CGFloat, y: CGFloat, dir: CGFloat, speed: CGFloat,
@@ -237,6 +239,11 @@ final class SnowScene: SKScene {
         }
     }
     var buddies: [SnowBuddy] = []
+    var buddiesAway = false      // 伙伴全都去了另一块屏：本屏空着是正常的，不要再补一批
+    var crossLadder: CrossLadder?
+    var ladderAsk: CrossLadderAsk?
+    var manualLadder: (up: Bool, until: CGFloat)?
+    var crossLadderCooldown: CGFloat = CGFloat.random(in: 25...45)
     var draggedBuddy: SnowBuddy?
     var buddyDownPos = CGPoint.zero
     var buddyDragOffset = CGPoint.zero
@@ -462,6 +469,7 @@ final class SnowScene: SKScene {
         if isFS {
             applyDockFrame(nil, error: "全屏应用中程序坞已隐藏", trusted: dockTracker.isTrusted)
             draggedBuddy = nil
+            cancelLadder()
             cannonRoot.removeAllChildren()
             cannonRoot.isHidden = true
             for b in buddies {
@@ -549,6 +557,7 @@ final class SnowScene: SKScene {
         stepSantaGifts(dt)
         if !hasFullscreenApp {
             stepTrees(dt)
+            stepCrossLadder(dt)
             stepBuddies(dt)
         }
         stepMeteor(dt)
@@ -644,6 +653,7 @@ final class SnowScene: SKScene {
             removeParachute(buddy, floatAway: false)
             if let ln = buddy.ladderNode { ln.removeFromParent(); buddy.ladderNode = nil }
             buddy.ladderProgress = -1
+            buddy.climb = nil
             buddy.wallSide = 0
             buddy.windowPile = nil
             buddy.falling = false
@@ -794,6 +804,7 @@ final class SnowScene: SKScene {
                 buddy.falling = true
                 buddy.vx = max(-950, min(950, buddyDragVel.dx * 0.62))
                 buddy.vy = max(-550, min(880, buddyDragVel.dy * 0.62))
+                buddy.dropThrough = buddy.vy < -160 && screenBelow(localX: buddy.x) != nil
                 buddy.jellyWobbleT = 0.58
             }
             return

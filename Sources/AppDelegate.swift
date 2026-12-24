@@ -242,6 +242,11 @@ import SpriteKit
                     }
                     scene = sc
                     skView.presentScene(sc)
+                } else {
+                    // 副屏进程会重开并带上全员，主屏也恢复到设定数量
+                    scene.cancelLadder()
+                    scene.buddiesAway = false
+                    scene.syncBuddiesToCfg()
                 }
             }
             if !stopRequested { window.orderFrontRegardless() }
@@ -316,11 +321,13 @@ import SpriteKit
             Cfg.christmasTreePlacement = tp
             if changed { scene?.setChristmasTrees(te, placement: tp) }
         }
+        // 只在数量真的改了时才重新对齐，否则调个雪量就会把串门的小伙伴删掉
+        let oldCounts = Cfg.buddyCounts
         if let counts = d["buddyCounts"] as? [Int] { Cfg.buddyCounts = counts }
         if let be = d["dockBuddyEnabled"] as? Bool {
             if be != Cfg.dockBuddyEnabled {
                 scene?.setDockBuddyEnabled(be)
-            } else {
+            } else if Cfg.buddyCounts != oldCounts {
                 scene?.syncBuddiesToCfg()
             }
         }
@@ -588,6 +595,7 @@ import SpriteKit
 
     func showStatusQuickMenu() {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         let pauseItem = NSMenuItem(title: stopRequested ? "▶ 继续下雪" : "⏸ 暂停下雪", action: #selector(togglePause), keyEquivalent: "")
         pauseItem.target = self
         menu.addItem(pauseItem)
@@ -606,6 +614,17 @@ import SpriteKit
             menu.addItem(item)
         }
         menu.addItem(.separator())
+        for up in [true, false] {
+            guard let peer = scene.ladderPeer(up: up) else { continue }
+            for (title, away) in [("🪜 送小伙伴爬去 \(peer.localizedName)", true), ("🪜 从 \(peer.localizedName) 叫回小伙伴", false)] {
+                let item = NSMenuItem(title: title, action: #selector(callLadderFromMenu(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = ["peer": peer.localizedName, "up": up, "away": away] as [String: Any]
+                item.isEnabled = Cfg.dockBuddyEnabled && !stopRequested && !scene.hasFullscreenApp
+                menu.addItem(item)
+            }
+            menu.addItem(.separator())
+        }
         let quitItem = NSMenuItem(title: "退出 SnowTale", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -2138,6 +2157,16 @@ import SpriteKit
         Cfg.jingle.toggle()
         jinglePill?.isSelectedState = Cfg.jingle
         SnowIPC.broadcastConfig()
+    }
+
+    @objc func callLadderFromMenu(_ sender: NSMenuItem) {
+        guard let d = sender.representedObject as? [String: Any], let peer = d["peer"] as? String,
+              let up = d["up"] as? Bool, let away = d["away"] as? Bool else { return }
+        if away {
+            scene.callLadder(up: up)
+        } else {
+            SnowIPC.postPortal(["type": "ladderCall", "targetScreen": peer, "up": !up])
+        }
     }
 
     @objc func selectTargetScreen(_ sender: NSMenuItem) {
