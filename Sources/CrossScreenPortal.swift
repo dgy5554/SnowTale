@@ -19,34 +19,9 @@ import SpriteKit
 
     static func broadcastConfig(action: String = "sync", extra: [String: Any] = [:]) {
         guard !Cfg.isWorkerProcess else { return }
-        var dict: [String: Any] = [
-            "action": action,
-            "targetFlakes": Cfg.targetFlakes,
-            "flakeSizeScale": Double(Cfg.flakeSizeScale),
-            "windBias": Double(Cfg.windBias),
-            "driftDepth": Double(Cfg.driftDepth),
-            "snowOnWindows": Cfg.snowOnWindows,
-            "snowOnDock": Cfg.snowOnDock,
-            "dockHoverDropSnow": Cfg.dockHoverDropSnow,
-            "autoClear": Cfg.autoClear,
-            "snowballsEnabled": Cfg.snowballsEnabled,
-            "dockBuddyEnabled": Cfg.dockBuddyEnabled,
-            "buddyCounts": Cfg.buddyCounts,
-            "plowStyle": Cfg.plowStyle,
-            "plowSpeedScale": Double(Cfg.plowSpeedScale),
-            "plowLivePreview": Cfg.plowLivePreview,
-            "sweepInterval": Double(Cfg.sweepInterval),
-            "garlandsEnabled": Cfg.garlandsEnabled,
-            "garlandPreset": Cfg.garlandPreset,
-            "garlandTwinkle": Double(Cfg.garlandTwinkle),
-            "christmasTreesEnabled": Cfg.christmasTreesEnabled,
-            "christmasTreePlacement": Cfg.christmasTreePlacement,
-            "showOverFullscreen": Cfg.showOverFullscreen,
-            "saveBattery": Cfg.saveBattery,
-            "reindeerInterval": Double(Cfg.reindeerInterval),
-            "jingle": Cfg.jingle,
-            "santaWithReindeer": Cfg.santaWithReindeer
-        ]
+        Cfg.save()
+        var dict = Cfg.settings
+        dict["action"] = action
         for (k, v) in extra { dict[k] = v }
         guard let data = try? JSONSerialization.data(withJSONObject: dict),
               let json = String(data: data, encoding: .utf8) else { return }

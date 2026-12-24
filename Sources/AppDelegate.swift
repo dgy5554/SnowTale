@@ -1840,6 +1840,7 @@ import SpriteKit
         Cfg.screensaverIdleSeconds = options[(idx + 1) % options.count]
         saverIdlePill?.setTitle(idleLabel(Cfg.screensaverIdleSeconds))
         saverIdlePill?.isSelectedState = Cfg.screensaverIdleSeconds > 0
+        Cfg.save()
     }
 
     func selectPlowStyle(_ idx: Int) {

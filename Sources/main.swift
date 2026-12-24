@@ -18,6 +18,8 @@ if let idx = args.firstIndex(of: "--worker-screen"), idx + 1 < args.count {
     }
 }
 
+Cfg.load()
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = AppDelegate()

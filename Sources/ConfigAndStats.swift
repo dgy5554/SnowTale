@@ -67,6 +67,87 @@ enum Cfg {
         saveBattery ? min(targetFlakes, 140) : targetFlakes
     }
 
+    // MARK: 设置持久化（面板改动即存，启动时读回；副屏进程只读不写）
+
+    private static let settingsKey = "snowtale.settings"
+
+    static var settings: [String: Any] {
+        [
+            "targetFlakes": targetFlakes,
+            "flakeSizeScale": Double(flakeSizeScale),
+            "windBias": Double(windBias),
+            "driftDepth": Double(driftDepth),
+            "snowOnWindows": snowOnWindows,
+            "snowOnDock": snowOnDock,
+            "dockHoverDropSnow": dockHoverDropSnow,
+            "autoClear": autoClear,
+            "snowballsEnabled": snowballsEnabled,
+            "dockBuddyEnabled": dockBuddyEnabled,
+            "buddyCounts": buddyCounts,
+            "plowStyle": plowStyle,
+            "plowSpeedScale": Double(plowSpeedScale),
+            "plowLivePreview": plowLivePreview,
+            "sweepInterval": Double(sweepInterval),
+            "garlandsEnabled": garlandsEnabled,
+            "garlandPreset": garlandPreset,
+            "garlandTwinkle": Double(garlandTwinkle),
+            "christmasTreesEnabled": christmasTreesEnabled,
+            "christmasTreePlacement": christmasTreePlacement,
+            "showOverFullscreen": showOverFullscreen,
+            "saveBattery": saveBattery,
+            "screensaverIdleSeconds": screensaverIdleSeconds,
+            "reindeerInterval": Double(reindeerInterval),
+            "jingle": jingle,
+            "santaWithReindeer": santaWithReindeer
+        ]
+    }
+
+    static func save() {
+        guard !isWorkerProcess else { return }
+        UserDefaults.standard.set(settings, forKey: settingsKey)
+    }
+
+    /// 缺失或类型不对的项保留默认值，数值限制在面板可调范围内
+    static func load() {
+        guard let d = UserDefaults.standard.dictionary(forKey: settingsKey) else { return }
+        func bool(_ k: String, _ cur: Bool) -> Bool { (d[k] as? Bool) ?? cur }
+        func int(_ k: String, _ cur: Int, _ r: ClosedRange<Int>) -> Int {
+            (d[k] as? Int).map { min(r.upperBound, max(r.lowerBound, $0)) } ?? cur
+        }
+        func num(_ k: String, _ cur: CGFloat, _ r: ClosedRange<CGFloat>) -> CGFloat {
+            guard let v = d[k] as? Double, v.isFinite else { return cur }
+            return min(r.upperBound, max(r.lowerBound, CGFloat(v)))
+        }
+        targetFlakes = int("targetFlakes", targetFlakes, 40...950)
+        flakeSizeScale = num("flakeSizeScale", flakeSizeScale, 0.55...1.65)
+        windBias = num("windBias", windBias, -1...1)
+        driftDepth = num("driftDepth", driftDepth, 10...160)
+        snowOnWindows = bool("snowOnWindows", snowOnWindows)
+        snowOnDock = bool("snowOnDock", snowOnDock)
+        dockHoverDropSnow = bool("dockHoverDropSnow", dockHoverDropSnow)
+        autoClear = bool("autoClear", autoClear)
+        snowballsEnabled = bool("snowballsEnabled", snowballsEnabled)
+        dockBuddyEnabled = bool("dockBuddyEnabled", dockBuddyEnabled)
+        if let c = d["buddyCounts"] as? [Int], c.count == buddyCounts.count {
+            buddyCounts = c.map { min(3, max(0, $0)) }
+        }
+        plowStyle = int("plowStyle", plowStyle, 0...3)
+        plowSpeedScale = num("plowSpeedScale", plowSpeedScale, 0.5...2.2)
+        plowLivePreview = bool("plowLivePreview", plowLivePreview)
+        sweepInterval = num("sweepInterval", sweepInterval, 60...86_400)
+        garlandsEnabled = bool("garlandsEnabled", garlandsEnabled)
+        garlandPreset = int("garlandPreset", garlandPreset, 0...3)
+        garlandTwinkle = num("garlandTwinkle", garlandTwinkle, 0...1)
+        christmasTreesEnabled = bool("christmasTreesEnabled", christmasTreesEnabled)
+        christmasTreePlacement = int("christmasTreePlacement", christmasTreePlacement, 0...2)
+        showOverFullscreen = bool("showOverFullscreen", showOverFullscreen)
+        saveBattery = bool("saveBattery", saveBattery)
+        screensaverIdleSeconds = int("screensaverIdleSeconds", screensaverIdleSeconds, 0...600)
+        reindeerInterval = num("reindeerInterval", reindeerInterval, 60...86_400)
+        jingle = bool("jingle", jingle)
+        santaWithReindeer = bool("santaWithReindeer", santaWithReindeer)
+    }
+
     static var isWorkerProcess = false
     static var workerScreenName: String = ""
     static var parentPID: Int32 = 0
