@@ -3,10 +3,10 @@ import Cocoa
 // MARK: - 参数设置（随便改）
 
 enum Cfg {
-    static var targetFlakes = 340            // 同时飘落的雪花数量（40...950）
+    static var targetFlakes = 460            // 同时飘落的雪花数量（40...950）
     static var flakeSizeScale: CGFloat = 1.0 // 雪花大小倍率（0.55...1.65）
     static var windBias: CGFloat = 0         // 风力风向偏移（-1.0 左风 ... +1.0 右风）
-    static var driftDepth: CGFloat = 24      // 底部最大积雪厚度（pt，10...48）
+    static var driftDepth: CGFloat = 88      // 底部最大积雪厚度（pt，10...160）
     static var windowPileMax: CGFloat { max(8, driftDepth * 0.68) }
     static var dockPileMax: CGFloat { max(10, driftDepth * 0.85) }
     static var groundPileMax: CGFloat { driftDepth }
@@ -28,15 +28,15 @@ enum Cfg {
     }
     static let flakesInFront = true          // 部分最小的雪花落在窗口前面，这样能落到程序坞上
     static let inFrontFraction: CGFloat = 0.45 // 最小那一层里落在最前面的比例（0...1）
-    static let ballStartRadius: CGFloat = 3  // 新雪球的起始半径
-    static let ballMaxRadius: CGFloat = 28   // 雪球长到这个尺寸就不再变大
+    static let ballStartRadius: CGFloat = 4  // 新雪球的起始半径
+    static let ballMaxRadius: CGFloat = 44   // 雪球长到这个尺寸就不再变大
     static let maxBalls = 20                 // 停放着的雪球超过这个数量时，被移除最旧的那些
     static let dockGain: CGFloat = 3.0       // 落到程序坞上的雪按这个倍数计算，好让它堆得起来
 
     static var snowOnWindows = true          // 窗口顶部积雪
     static var snowOnDock = true             // 程序坞积雪
     static var dockHoverDropSnow = false     // Dock 图标放大时是否震落 Dock 积雪与雪球（默认关闭，平滑跟随）
-    static var autoClear = true              // 地面堆满时是否让铲雪车自动出动
+    static var autoClear = false             // 默认不自动铲平，让雪持续堆成起伏厚雪山（可在面板随时开）
     static var snowballsEnabled = true       // 雪球与雪人交互开关
     static var dockBuddyEnabled = true       // 圣诞伙伴团总开关
     static var buddyCounts: [Int] = [1, 1, 1, 1, 1, 1] // 每位伙伴数量：0小狗 / 1企鹅 / 2麋鹿 / 3姜饼人 / 4北极熊 / 5小精灵（各自 0...3）
@@ -52,7 +52,7 @@ enum Cfg {
     static var garlandTwinkle: CGFloat = 0.45 // 闪烁速度（0 慢呼吸 ... 1 派对快闪）
 
     static var christmasTreesEnabled = true  // Dock / 屏幕底部圣诞树装饰开关
-    static var christmasTreePlacement = 0    // 0 仅 Dock 两侧 / 1 仅屏幕底部 / 2 Dock + 底部
+    static var christmasTreePlacement = 2    // 0 仅 Dock 两侧 / 1 仅屏幕底部 / 2 Dock + 底部
 
     static var showOverFullscreen = true     // 在全屏应用上方下雪
     static var saveBattery = false           // 省电模式（降帧并减少雪花数）
@@ -65,6 +65,42 @@ enum Cfg {
 
     static var effectiveTargetFlakes: Int {
         saveBattery ? min(targetFlakes, 140) : targetFlakes
+    }
+
+    static var selectedScreenName: String {
+        get { UserDefaults.standard.string(forKey: "snowtale.screenMode") ?? "__ALL__" }
+        set { UserDefaults.standard.set(newValue, forKey: "snowtale.screenMode") }
+    }
+
+    static var targetScreens: [NSScreen] {
+        let all = NSScreen.screens
+        guard !all.isEmpty else { return [NSScreen.main!] }
+        let mode = selectedScreenName
+        if mode == "__ALL__" || mode.isEmpty {
+            return all
+        }
+        if let match = all.first(where: { $0.localizedName == mode }) {
+            return [match]
+        }
+        return all
+    }
+
+    static var activeScreen: NSScreen {
+        targetScreens.first ?? NSScreen.main!
+    }
+
+    static var activeDisplayID: CGDirectDisplayID {
+        (activeScreen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+    }
+
+    static var activeCGDisplayBounds: CGRect {
+        CGDisplayBounds(activeDisplayID)
+    }
+
+    static var localMouse: CGPoint {
+        let f = activeScreen.frame
+        let g = NSEvent.mouseLocation
+        return CGPoint(x: g.x - f.minX, y: g.y - f.minY)
     }
 }
 
@@ -150,7 +186,22 @@ private let dynamicCoreDockGetOrientation: CoreDockGetOrientationFn? = {
     return unsafeBitCast(sym, to: CoreDockGetOrientationFn.self)
 }()
 
+private typealias CoreDockGetAutoHideFn = @convention(c) () -> DarwinBoolean
+
+private let dynamicCoreDockGetAutoHide: CoreDockGetAutoHideFn? = {
+    let rtldDefault = UnsafeMutableRawPointer(bitPattern: -2)
+    guard let sym = dlsym(rtldDefault, "CoreDockGetAutoHideEnabled") else { return nil }
+    return unsafeBitCast(sym, to: CoreDockGetAutoHideFn.self)
+}()
+
 @MainActor final class DockTracker {
+    nonisolated static func isAutoHideEnabled() -> Bool {
+        if let fn = dynamicCoreDockGetAutoHide {
+            return fn().boolValue
+        }
+        return UserDefaults(suiteName: "com.apple.dock")?.bool(forKey: "autohide") ?? false
+    }
+
     private(set) var isTrusted = false
     private var warned = false
     private var fetching = false

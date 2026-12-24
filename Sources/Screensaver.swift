@@ -484,7 +484,8 @@ final class AuroraClockOverlayView: NSView {
     var isActive: Bool { panel != nil }
 
     func start() {
-        guard panel == nil, let screen = NSScreen.screens.first else { return }
+        guard panel == nil else { return }
+        let screen = Cfg.activeScreen
         let p = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
         p.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 5)

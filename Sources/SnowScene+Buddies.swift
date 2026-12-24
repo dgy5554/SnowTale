@@ -111,6 +111,30 @@ extension SnowScene {
         setupBuddiesIfNeeded()
     }
 
+    func syncBuddiesToCfg() {
+        setupBuddiesIfNeeded()
+        guard Cfg.dockBuddyEnabled else { return }
+        for kind in BuddyKind.allCases {
+            let target = Cfg.buddyCounts.indices.contains(kind.rawValue) ? Cfg.buddyCounts[kind.rawValue] : 0
+            var cur = buddies.filter { $0.kind == kind }.count
+            while cur < target {
+                spawnSingleBuddy(kind: kind, nth: cur, animatePop: true)
+                cur += 1
+            }
+            while cur > target {
+                if let rmIdx = buddies.lastIndex(where: { $0.kind == kind }) {
+                    let b = buddies.remove(at: rmIdx)
+                    if draggedBuddy === b { draggedBuddy = nil }
+                    b.ladderNode?.removeFromParent()
+                    b.parachuteNode?.removeFromParent()
+                    b.root.removeAllActions()
+                    b.root.removeFromParent()
+                }
+                cur -= 1
+            }
+        }
+    }
+
     /// 创建 4 位原创圣诞冬季卡通伙伴（完全原创矢量绘制，零版权侵权风险）
     func makeBuddyNode(kind: BuddyKind) -> (SKNode, SKNode, SKNode) {
         let root = SKNode()
@@ -973,12 +997,14 @@ extension SnowScene {
     func stepBuddies(_ dt: CGFloat) {
         guard Cfg.dockBuddyEnabled else { return }
         setupBuddiesIfNeeded()
-        let m = NSEvent.mouseLocation
+        let m = self.localMouse
 
         for b in buddies {
             if b.jellyWobbleT > 0 { b.jellyWobbleT = max(0, b.jellyWobbleT - dt) }
 
             if b === draggedBuddy {
+                buddyDragTarget = self.localMouse
+                if checkCrossScreenBuddyDrag() { break }
                 if let ln = b.ladderNode { ln.removeFromParent(); b.ladderNode = nil }
                 b.ladderProgress = -1
                 let target = CGPoint(x: buddyDragTarget.x + buddyDragOffset.x, y: buddyDragTarget.y + buddyDragOffset.y)
@@ -1080,8 +1106,9 @@ extension SnowScene {
                 b.x += b.vx * dt
                 b.vx *= pow(0.985, dt * 60)
 
-                // 碰到屏幕顶部柔和反弹
+                // 向上冲破顶边：若正上方接壤外接大屏，直接冲进上方屏幕高空！
                 if b.y > size.height - 52 && b.vy > 0 {
+                    if tryPortalBuddyUpward(b) { break }
                     b.y = size.height - 52
                     b.vy = -b.vy * 0.45
                     b.jellyWobbleT = 0.42
@@ -1139,6 +1166,9 @@ extension SnowScene {
                         }
                         if landedY == nil {
                             let gTop = ground?.topY ?? 0
+                            if b.y <= gTop + 12 && b.vy < -200 && tryPortalBuddyDownward(b) {
+                                break
+                            }
                             if b.y <= gTop {
                                 b.prefersDock = false
                                 b.windowPile = nil

@@ -72,7 +72,26 @@ final class SnowScene: SKScene {
     var lastDockHoverMouse = CGPoint.zero
     var balls: [Snowball] = []
     weak var activeBall: Snowball?
-    var lastMouse = NSEvent.mouseLocation
+    var hostScreenName: String = ""
+    var hostScreen: NSScreen {
+        let all = NSScreen.screens
+        if !hostScreenName.isEmpty, let match = all.first(where: { $0.localizedName == hostScreenName }) {
+            return match
+        }
+        return all.first ?? NSScreen.main!
+    }
+    var hostDisplayID: CGDirectDisplayID {
+        (hostScreen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+    }
+    var hostCGDisplayBounds: CGRect {
+        CGDisplayBounds(hostDisplayID)
+    }
+    var localMouse: CGPoint {
+        let f = hostScreen.frame
+        let g = NSEvent.mouseLocation
+        return CGPoint(x: g.x - f.minX, y: g.y - f.minY)
+    }
+    var lastMouse = CGPoint.zero
     var ballTex: SKTexture?
     var dragBall: Snowball?
     var dragTarget = CGPoint.zero
@@ -584,7 +603,7 @@ final class SnowScene: SKScene {
             if !w.ignoresMouseEvents { w.ignoresMouseEvents = true }
             return
         }
-        let m = NSEvent.mouseLocation
+        let m = self.localMouse
         let overPanel = (NSApp.delegate as? AppDelegate)?.isPointOverSettings(m) ?? false
         let hitBall = Cfg.snowballsEnabled && ballAt(m) != nil
         let hitBuddy = buddyAt(m) != nil
@@ -701,9 +720,19 @@ final class SnowScene: SKScene {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if draggedTree == nil && draggedBuddy == nil && dragBall == nil {
+            for peer in allPeerScenes where peer.draggedTree != nil || peer.draggedBuddy != nil || peer.dragBall != nil {
+                peer.releaseActiveDrag()
+                return
+            }
+        }
+        releaseActiveDrag()
+    }
+
+    func releaseActiveDrag() {
+        let m = self.localMouse
         if let tr = draggedTree {
             draggedTree = nil
-            let m = event.location(in: self)
             if hypot(m.x - treeDownPos.x, m.y - treeDownPos.y) < 8 {
                 triggerTreeTap(tr)
             } else {
@@ -757,7 +786,6 @@ final class SnowScene: SKScene {
         if let buddy = draggedBuddy {
             draggedBuddy = nil
             buddy.body.zRotation = 0
-            let m = event.location(in: self)
             let speed = hypot(buddyDragVel.dx, buddyDragVel.dy)
             if hypot(m.x - buddyDownPos.x, m.y - buddyDownPos.y) < 8 && speed < 90 {
                 buddy.y = buddySurfaceBounds(for: buddy).topY
@@ -795,6 +823,8 @@ final class SnowScene: SKScene {
     }
 
     func stepDrag(_ b: Snowball, _ dt: CGFloat) {
+        dragTarget = self.localMouse
+        if checkCrossScreenSnowballDrag() { return }
         let target = CGPoint(x: dragTarget.x + dragOffset.x, y: dragTarget.y + dragOffset.y)
         if dt > 0 {
             let v = CGVector(dx: (target.x - b.x) / dt, dy: (target.y - b.y) / dt)
@@ -806,7 +836,7 @@ final class SnowScene: SKScene {
         b.specks.zRotation -= (target.x - b.x) / b.r
         b.x = target.x
         b.y = target.y
-        lastMouse = NSEvent.mouseLocation
+        lastMouse = self.localMouse
     }
 
     /// A ball dropped just above another ball (that isn't already a full snowman) gets stacked on it
@@ -950,7 +980,7 @@ final class SnowScene: SKScene {
     }
 
     func updateRolling() {
-        let m = NSEvent.mouseLocation     // same coordinates as the scene (origin bottom-left of main screen)
+        let m = self.localMouse     // same coordinates as the scene (origin bottom-left of main screen)
         let dx = m.x - lastMouse.x
         lastMouse = m
 
@@ -1110,6 +1140,10 @@ final class SnowScene: SKScene {
                 b.vel.dy -= Cfg.gravity * dt
                 b.x += b.vel.dx * dt
                 b.y += b.vel.dy * dt
+                if b.below == nil && tryPortalSnowball(b) {
+                    i -= 1
+                    continue
+                }
                 if b.decor == nil && above(b) == nil {
                     b.specks.zRotation -= b.vel.dx * dt / b.r
                 }
@@ -1285,10 +1319,9 @@ final class SnowScene: SKScene {
 
     // Read all window frames (macOS origin is top-left, SpriteKit is bottom-left, so flip y)
     func pollWindows(dt: CGFloat) {
-        let H = size.height
         // Display bounds in the same top-left global coordinates CGWindowBounds uses,
         // so each window is size-checked against the screen it actually sits on
-        let myDisplay = CGDisplayBounds(CGMainDisplayID())
+        let myDisplay = self.hostCGDisplayBounds
         var displays: [CGRect] = []
         var dispCount: UInt32 = 0
         var dispIDs = [CGDirectDisplayID](repeating: 0, count: 16)
@@ -1302,7 +1335,6 @@ final class SnowScene: SKScene {
         var foundFullscreen = false
         var menuBarVisible = false
         var dockWindowOnScreen = false
-        let autoHideDock = DockTracker.isAutoHideEnabled()
         if runningAppCache.count > 96 {
             runningAppCache = runningAppCache.filter { !$0.value.isTerminated }
         }
@@ -1351,7 +1383,7 @@ final class SnowScene: SKScene {
                 let bidLower = bid.lowercased()
                 let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
                 let layer = layerN.intValue
-                let flippedRect = CGRect(x: b.minX, y: H - b.maxY, width: b.width, height: b.height)
+                let flippedRect = CGRect(x: b.minX - myDisplay.minX, y: myDisplay.maxY - b.maxY, width: b.width, height: b.height)
 
                 let isSystemChrome = bid == "com.apple.dock" || bid == "com.apple.controlcenter"
                     || bid == "com.apple.notificationcenterui" || bid == "com.apple.screencaptureui"
@@ -1361,6 +1393,8 @@ final class SnowScene: SKScene {
                     || owner == "screencaptureui" || owner == "Screenshot" || owner == "截屏"
                     || owner == "WindowManager" || owner == "ControlCenter" || owner == "控制中心"
                     || owner == "NotificationCenter" || owner == "通知中心"
+                    || owner == "borders" || owner == "Thaw" || owner == "Loop"
+                    || owner == "Clack Clack" || owner == "clack-clack" || owner == "Peanut Clack" || owner == "DesktopPet"
                 if isSystemChrome { continue }
 
                 let isQuickLook = bidLower.contains("quicklook") || owner.contains("QuickLook")
@@ -1384,10 +1418,11 @@ final class SnowScene: SKScene {
                 // 刘海屏（Notch MacBook）原生全屏窗口在相机刘海下方约 35~38pt 展开（如 1710×1072），贴底且顶部接近菜单栏高度，需一并识别为全屏应用
                 let notchSafeTop = max(56.0, host.height * 0.055)
                 let reachesBottom = b.maxY >= host.maxY - 2.0
-                let reachesTop = (b.minY - host.minY) <= notchSafeTop
                 let keepExistingFS = hasFullscreenApp && t >= spaceGraceUntil
-                let isNativeFullscreen = b.width >= host.width * 0.99 && reachesBottom && reachesTop
-                    && (b.height >= host.height * 0.99 || !autoHideDock || !dockWindowOnScreen || !menuBarVisible || keepExistingFS)
+                let hasNoNotch = host.minY != 0 || host.minX != 0
+                let coversTopBar = (b.minY - host.minY) <= (hasNoNotch ? 4.0 : notchSafeTop)
+                let isNativeFullscreen = b.width >= host.width * 0.99 && reachesBottom && coversTopBar
+                    && (b.height >= host.height * 0.99 || !menuBarVisible || keepExistingFS)
                 if isNativeFullscreen {
                     let isFinderDesktop = (bid == "com.apple.finder" || owner == "Finder" || owner == "访达") && menuBarVisible && dockWindowOnScreen
                     if !isFinderDesktop {
@@ -1502,7 +1537,7 @@ final class SnowScene: SKScene {
 
         // 鼠标靠近底部程序坞时加密轮询（~11Hz），让 Dock 放大时圣诞树与积雪丝滑跟随
         dockAcc += dt
-        let dockPollInterval: CGFloat = NSEvent.mouseLocation.y < 150 ? 0.09 : 0.45
+        let dockPollInterval: CGFloat = self.localMouse.y < 150 ? 0.09 : 0.45
         if dockAcc >= dockPollInterval {
             dockAcc = 0
             if Cfg.snowOnDock || Cfg.christmasTreesEnabled || Cfg.dockBuddyEnabled { updateDock() }
@@ -1524,29 +1559,31 @@ final class SnowScene: SKScene {
 
     func applyDockFrame(_ f: CGRect?, error: String, trusted: Bool) {
         guard Cfg.snowOnDock || Cfg.christmasTreesEnabled || Cfg.dockBuddyEnabled else { return }
-        let autoHiddenOffscreen = DockTracker.isAutoHideEnabled() && NSEvent.mouseLocation.y > 96
-        let effectiveF: CGRect? = (hasFullscreenApp || autoHiddenOffscreen) ? nil : f
+        let myDisp = self.hostCGDisplayBounds
+        let autoHiddenOffscreen = DockTracker.isAutoHideEnabled() && self.localMouse.y > 96
+        let onThisDisplay = (f != nil) && f!.intersects(myDisp)
+        let effectiveF: CGRect? = (hasFullscreenApp || autoHiddenOffscreen || !onThisDisplay) ? nil : f
         var r: CGRect? = nil
         var glass: CGRect? = nil
         var estimated = false
         var status: String
+        let screen = self.hostScreen
         if let f = effectiveF {
             // f 是外层 Dock 毛玻璃胶囊区域（顶部左上原点坐标），转换为场景左下原点坐标
-            let rawBottomY = size.height - f.maxY
-            let rawTopY = size.height - f.minY
+            let localMinX = f.minX - myDisp.minX
+            let rawBottomY = myDisp.maxY - f.maxY
+            let rawTopY = myDisp.maxY - f.minY
             var glassTopY = rawTopY - 4.0
-            if let screen = NSScreen.screens.first {
-                let reserved = screen.visibleFrame.minY - screen.frame.minY
-                if reserved > 10 && reserved <= rawTopY + 2 {
-                    glassTopY = reserved - 4.0
-                }
+            let reserved = screen.visibleFrame.minY - screen.frame.minY
+            if reserved > 10 && reserved <= rawTopY + 2 {
+                glassTopY = reserved - 4.0
             }
             let glassBottomY = max(5.0, rawBottomY + 5.0)
             if f.width > f.height && rawBottomY < 40 && glassTopY > 12 {
-                let gRect = CGRect(x: f.minX, y: glassBottomY, width: f.width, height: max(12, glassTopY - glassBottomY))
+                let gRect = CGRect(x: localMinX, y: glassBottomY, width: f.width, height: max(12, glassTopY - glassBottomY))
                 // 鼠标悬停在 Dock 上触发图标放大时，若未开启“Dock 放大震落积雪”，保持积雪宽度稳定不裁边
                 if !Cfg.dockHoverDropSnow, dockRect != nil, dockGlassRect != nil {
-                    let m = NSEvent.mouseLocation
+                    let m = self.localMouse
                     if gRect.insetBy(dx: -36, dy: -26).contains(m) {
                         return
                     }
@@ -1565,7 +1602,7 @@ final class SnowScene: SKScene {
             } else {
                 status = "已忽略（不在屏幕底部或已自动隐藏），区域 = \(f)"
             }
-        } else if !hasFullscreenApp && !autoHiddenOffscreen && !trusted, let screen = NSScreen.screens.first {
+        } else if !hasFullscreenApp && !autoHiddenOffscreen && !trusted {
             let reserved = screen.visibleFrame.minY - screen.frame.minY
             if reserved > 20 {
                 let estW = Self.estimateFullDockWidth(screenWidth: size.width)
@@ -1817,7 +1854,7 @@ final class SnowScene: SKScene {
                     guard let c = pile.col(at: p.x), !pile.occ[c] else { continue }
                     let s = pile.surface(c)
                     if prevY >= s && p.y < s {
-                        if deposit { pile.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.16) }
+                        if deposit { pile.add(at: c, amount: f.isClump ? 2.2 : f.size * 0.32) }
                         if !f.isClump { Stats.shared.addFlakeLanded() }
                         gone = true
                         break
@@ -1825,7 +1862,14 @@ final class SnowScene: SKScene {
                 } }
                 // Finally the bottom of the screen (outside Dock)
                 if !gone, let g = ground, canLand(on: g), let c = g.col(at: p.x), p.y < g.surface(c) {
-                    if deposit && !g.occ[c] { g.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.12) }
+                    if f.isClump && p.y < 6 && peerSceneBelow(localX: p.x) != nil && Bool.random() {
+                        portalFlakeOrClumpBelow(f, atLocalX: p.x)
+                    } else {
+                        if deposit && !g.occ[c] { g.add(at: c, amount: f.isClump ? 2.2 : f.size * 0.32) }
+                        if !f.isClump && Bool.random() {
+                            portalFlakeOrClumpBelow(f, atLocalX: p.x)
+                        }
+                    }
                     if !f.isClump { Stats.shared.addFlakeLanded() }
                     gone = true
                 }
@@ -1836,7 +1880,10 @@ final class SnowScene: SKScene {
                 if !f.inFront && !f.canSettle {
                     for item in order where item.rect.contains(p) { gone = true; break }
                 }
-                if p.y < -20 { gone = true }
+                if p.y < -6 {
+                    portalFlakeOrClumpBelow(f, atLocalX: p.x)
+                    gone = true
+                }
                 if f.isClump && (p.x < -80 || p.x > size.width + 80) { gone = true }
             }
 
